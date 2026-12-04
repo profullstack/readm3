@@ -47,7 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned: the Flatpak build fails on the ubuntu-26.04 image ubuntu-latest moved to (2026-12-04).
+          - os: ubuntu-24.04
             name: linux
             files: readm3-linux-*.AppImage readm3-linux-*.flatpak
           - os: macos-latest
