@@ -141,6 +141,7 @@ export async function fromDesktop(files: DesktopFile[], onProgress?: Progress): 
     } catch { /* Unreadable now (moved, permissions): the rest still opens. */ }
     if (onProgress && (i % 50 === 49 || i === files.length - 1)) onProgress(i + 1, files.length);
   }
+  await noteScanned(files.flatMap((file) => file.relative ? [file.relative] : []));
   return picked;
 }
 
@@ -253,6 +254,48 @@ export async function loadEntries(): Promise<Map<string, DiskEntry>> {
  */
 const SYNCED = "disk-synced";
 let synced = new Map<string, number>();
+/**
+ * What each opened folder held when it was last listed, by the folder's name: the rescan
+ * adds only a file that was not there then. Without it, a rescan would pull in every file
+ * an earlier open left out (over a limit, or a folder of tens of thousands of files), which
+ * nobody asked for. A folder listed for the first time only sets this; nothing is added.
+ */
+const SCANNED = "disk-scanned";
+let scanned: Map<string, Set<string>> | undefined;
+const top = (relative: string) => relative.split("/")[0]!;
+async function loadScanned(): Promise<Map<string, Set<string>>> {
+  if (scanned) return scanned;
+  try { scanned = new Map(Object.entries(await readKey<Record<string, string[]>>(SCANNED) ?? {}).map(([folder, paths]) => [folder, new Set(paths)])); }
+  catch { scanned = new Map(); }
+  return scanned;
+}
+const storeScanned = (all: Map<string, Set<string>>) => writeKey(SCANNED, Object.fromEntries([...all].map(([folder, paths]) => [folder, [...paths]]))).catch(() => { /* Listed again next launch. */ });
+/** Files just opened from a folder: all of them are known, whether or not the editor took them. */
+async function noteScanned(relatives: string[]): Promise<void> {
+  if (!relatives.length) return;
+  const all = await loadScanned();
+  for (const relative of relatives) { const folder = all.get(top(relative)); if (folder) folder.add(relative); else all.set(top(relative), new Set([relative])); }
+  await storeScanned(all);
+}
+/** Of a fresh listing of the opened folders, the files that were not there the last time; the listing becomes the new record. */
+export async function newSince(listed: DesktopFile[]): Promise<DesktopFile[]> {
+  const all = await loadScanned();
+  const fresh: DesktopFile[] = [];
+  const firstTime = new Set<string>();
+  let changed = false;
+  for (const file of listed) {
+    if (!file.relative) continue;
+    const name = top(file.relative);
+    let folder = all.get(name);
+    if (!folder) { all.set(name, folder = new Set()); firstTime.add(name); }
+    if (folder.has(file.relative)) continue;
+    folder.add(file.relative);
+    changed = true;
+    if (!firstTime.has(name)) fresh.push(file);
+  }
+  if (changed) await storeScanned(all);
+  return fresh;
+}
 /** Where on disk each file was that the desktop app did not hand back after a restart, by workspace path. */
 const lost = new Map<string, string>();
 export const lostDesktop = (): ReadonlyMap<string, string> => lost;
