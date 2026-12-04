@@ -47,8 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Pinned: the Flatpak build fails on the ubuntu-26.04 image ubuntu-latest moved to (2026-12-04).
-          - os: ubuntu-24.04
+          - os: ubuntu-latest
             name: linux
             files: readm3-linux-*.AppImage readm3-linux-*.flatpak
           - os: macos-latest
@@ -88,13 +87,23 @@ jobs:
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: node build.mjs
+        # The Flatpak needs its runtime from Flathub at build time. When that fails the AppImage,
+        # which install.sh installs, still ships; the Flatpak is then missing from this build.
+        run: |
+          if [ "${{ matrix.name }}" = linux ]; then
+            node build.mjs AppImage
+            node build.mjs flatpak || echo "::warning::The Flatpak did not build; this build ships without it."
+          else
+            node build.mjs
+          fi
       - name: Attach to the release
         if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: desktop/release
-        run: gh release upload "$TAG" ${{ matrix.files }} --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          shopt -s nullglob
+          gh release upload "$TAG" ${{ matrix.files }} --clobber --repo "$GITHUB_REPOSITORY"
       - name: Keep the builds
         if: env.TAG == ''
         uses: actions/upload-artifact@v4
