@@ -107,7 +107,16 @@ interface DesktopBridge {
   findOpened?(relatives: string[], search?: boolean): Promise<Record<string, DesktopFile[]>>;
   /** Absent before 0.29.0: the person picks where a workspace file is on disk. */
   locate?(name: string): Promise<DesktopFile | null>;
+  /** Absent before 0.35.0: whether each disk path is still a file, deleted, or out of reach (a drive not plugged in). */
+  checkFiles?(paths: string[]): Promise<Record<string, "here" | "gone" | "unavailable">>;
+  /** Absent before 0.35.0: every file now under the folders the person opened. */
+  rescan?(): Promise<DesktopFile[]>;
+  /** Absent before 0.35.0: an opened folder gained or lost a file. */
+  onFoldersChanged?(callback: () => void): void;
 }
+
+/** A browser handle whose file is no longer there (deleted, moved or renamed). */
+export const notFound = (error: unknown): boolean => error instanceof DOMException && error.name === "NotFoundError";
 /** Present only inside the readm3 desktop app (desktop/preload.cjs). */
 export const desktop = typeof window === "undefined" ? undefined : (window as unknown as { readm3Desktop?: DesktopBridge }).readm3Desktop;
 
@@ -231,6 +240,8 @@ export async function loadEntries(): Promise<Map<string, DiskEntry>> {
     for (const [path, file] of kept) {
       const now = found.get(file.path);
       if (now && !entries.has(path)) entries.set(path, { handle: desktopHandle({ path: file.path, name: file.name, relative: file.relative, size: now.size }), saved: file.saved });
+      // Not handed back: deleted, or the desktop app no longer lists it. The editor finds out which.
+      else if (!now && !entries.has(path)) lost.set(path, file.path);
     }
   } catch { /* An older desktop build, or an unreadable list: the copies stay as they are. */ }
   return entries;
@@ -242,6 +253,14 @@ export async function loadEntries(): Promise<Map<string, DiskEntry>> {
  */
 const SYNCED = "disk-synced";
 let synced = new Map<string, number>();
+/** Where on disk each file was that the desktop app did not hand back after a restart, by workspace path. */
+const lost = new Map<string, string>();
+export const lostDesktop = (): ReadonlyMap<string, string> => lost;
+/** Files that left the workspace: nothing here remembers them as files from disk any more. */
+export async function forget(paths: Iterable<string>): Promise<void> {
+  for (const path of paths) { synced.delete(path); lost.delete(path); }
+  try { await writeKey(SYNCED, Object.fromEntries(synced)); } catch { /* Forgotten for this session. */ }
+}
 export async function loadSynced(): Promise<Map<string, number>> {
   try { synced = new Map(Object.entries(await readKey<Record<string, number>>(SYNCED) ?? {})); } catch { /* Starts empty. */ }
   return synced;
@@ -254,8 +273,10 @@ export async function storeEntries(entries: Map<string, DiskEntry>): Promise<voi
     const kept: Record<string, KeptDesktopFile> = {};
     for (const [path, entry] of entries) {
       const file = (entry.handle as FileSystemFileHandle & { desktopFile?: DesktopFile }).desktopFile;
-      if (file) kept[path] = { path: file.path, name: file.name, relative: file.relative, saved: entry.saved };
+      if (file) { kept[path] = { path: file.path, name: file.name, relative: file.relative, saved: entry.saved }; lost.delete(path); }
     }
+    // A file not handed back this launch keeps its record, so a later launch can still find or drop it.
+    for (const [path, onDisk] of lost) if (!kept[path]) kept[path] = { path: onDisk, name: onDisk.split(/[\\/]/).at(-1)!, saved: synced.get(path) ?? -1 };
     try { await writeKey(DESKTOP_KEY, kept); } catch { /* As above. */ }
   }
   for (const [path, entry] of entries) synced.set(path, entry.saved);

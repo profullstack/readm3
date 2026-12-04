@@ -958,3 +958,63 @@ test("a pasted table with no name is sniffed as CSV and shown as a table at its 
   await expect(view.locator("tbody tr").nth(2).locator("td").nth(1)).toHaveText("Pune");
   await expect(page.locator("#edit-mode")).toBeDisabled();
 });
+
+test("in the desktop app, the list follows the disk: lost files are found again, deleted ones leave, new ones join, and nobody opens a folder", async ({ page }) => {
+  // The fake disk and the desktop app's list of opened files outlive a reload, as they outlive quitting the app.
+  await page.addInitScript(() => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const files = (): Record<string, string> => JSON.parse(localStorage.getItem("test:disk") ?? JSON.stringify({ "/home/me/d/notes.md": btoa("# Notes\n"), "/home/me/d/old.md": btoa("# Old\n"), "/home/me/d/dot.png": png }));
+    const opened = (): string[] => JSON.parse(localStorage.getItem("test:opened") ?? "[]");
+    const allow = (paths: string[]) => localStorage.setItem("test:opened", JSON.stringify([...new Set([...opened(), ...paths])]));
+    const bytes = (path: string) => Uint8Array.from(atob(files()[path]!), (c) => c.charCodeAt(0));
+    const listed = (path: string) => ({ path, name: path.split("/").at(-1)!, relative: path.slice("/home/me/".length), size: bytes(path).length });
+    const readable = (path: string) => { if (!opened().includes(path)) throw new Error("readm3 can only read files it opened."); if (!(path in files())) throw new Error("ENOENT: no such file or directory"); };
+    const list = () => { allow(Object.keys(files())); return Object.keys(files()).map(listed); };
+    Object.assign(window, {
+      readm3Desktop: {
+        takeLaunchFiles: async () => [],
+        onOpenFiles: () => {},
+        pick: async () => list(),
+        // The folder is known again once one of its files has been found in it.
+        rescan: async () => (localStorage.getItem("test:roots") ? list() : []),
+        reopen: async (paths: string[]) => paths.filter((path) => opened().includes(path) && path in files()).map(listed),
+        findOpened: async (relatives: string[], search?: boolean) => {
+          const found: Record<string, unknown[]> = {};
+          for (const relative of relatives) {
+            const path = `/home/me/${relative}`;
+            if (!(path in files()) || !(search || opened().includes(path))) continue;
+            allow([path]);
+            if (search) localStorage.setItem("test:roots", "1");
+            found[relative] = [listed(path)];
+          }
+          return found;
+        },
+        checkFiles: async (paths: string[]) => Object.fromEntries(paths.map((path) => [path, path in files() ? "here" : "gone"])),
+        stat: async (path: string) => { readable(path); return { size: bytes(path).length, modified: 1 }; },
+        readFile: async (path: string) => { readable(path); return { data: bytes(path), modified: 1 }; },
+        readRange: async (path: string, start: number, end: number) => { readable(path); return bytes(path).slice(start, end); },
+        writeFile: async () => {},
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#open-folder").click();
+  await expect(page.locator('#file-list button[title="d/old.md"]')).toBeVisible();
+  await page.locator('#file-list button[title="d/dot.png"]').click();
+  await expect(page.locator("#media-content img")).toBeVisible();
+  // While readm3 is closed: the desktop app loses its list of opened files, one file is deleted, one is added.
+  await page.waitForTimeout(600);
+  await page.evaluate(() => {
+    const disk = { "/home/me/d/notes.md": btoa("# Notes\n"), "/home/me/d/new.md": btoa("# New\n"), "/home/me/d/dot.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" };
+    localStorage.setItem("test:disk", JSON.stringify(disk));
+    localStorage.setItem("test:opened", "[]");
+  });
+  await page.reload();
+  // The deleted file leaves the list and the new one joins it, with no folder opened again.
+  await expect(page.locator('#file-list button[title="d/old.md"]')).toHaveCount(0);
+  await expect(page.locator('#file-list button[title="d/new.md"]')).toBeVisible();
+  // The image is read from disk again, not reported as gone.
+  await page.locator('#file-list button[title="d/dot.png"]').click();
+  await expect(page.locator("#media-content img")).toBeVisible();
+  await expect(page.locator("#code-content")).not.toContainText("not there any more");
+});

@@ -734,6 +734,8 @@ function showFilePaste(paste: PasteView) {
  * small one spilled from the synced copy turns back into an ordinary file; a large one
  * is a PDF or image the browser shows, or text shown as a read-only first megabyte.
  */
+/** Stored files already looked for on disk this session, so one that cannot be read is not looked for in a loop. */
+const lookedFor = new Set<string>();
 function renderStored() {
   const doc = current();
   const ref = doc.blob!;
@@ -773,11 +775,23 @@ function renderStored() {
     })
     .catch((error) => {
       if (!still()) return;
-      // Read from disk and gone from there (moved, renamed or deleted), with no copy on the account yet.
-      status.textContent = diskSynced.has(doc.path) || diskEntries.has(doc.path)
-        ? "This file was read from disk and is not there any more (moved, renamed or deleted). Open the folder that holds it now to read it again."
-        : `${error instanceof Error ? error.message : "This file could not be opened."}${signedIn ? "" : " Sign in to fetch it from your account."}`;
       previousRender = "";
+      if (!cameFromDisk(doc.path)) {
+        status.textContent = `${error instanceof Error ? error.message : "This file could not be opened."}${signedIn ? "" : " Sign in to fetch it from your account."}`;
+        return;
+      }
+      // Read from disk, with no copy on the account yet. Nobody is asked to open a folder:
+      // the file is looked for where it was and through the home folder, and read again if
+      // it is there; if the disk no longer has it, it leaves the list.
+      const gone = `${doc.path.split("/").at(-1)} was read from disk and is not there any more (moved, renamed or deleted).${disk.desktop && !disk.desktop.checkFiles ? " Install the latest readm3 desktop app and files like this leave the list by themselves." : ""}`;
+      if (lookedFor.has(ref.id)) { status.textContent = gone; return; }
+      lookedFor.add(ref.id);
+      status.textContent = "Looking for this file on disk…";
+      void reconcileDisk().then(() => {
+        if (!still()) return;
+        if (diskEntries.has(doc.path)) renderDocument();
+        else status.textContent = gone;
+      });
     });
 }
 
@@ -928,7 +942,7 @@ function openDocument(path: string, focus = true) {
 }
 
 /** Adds files, renaming any that would replace an open draft; returns them in the order given. */
-function addDocuments(incoming: Document[], name?: string): Document[] {
+function addDocuments(incoming: Document[], name?: string, open = true): Document[] {
   const map = new Map(workspace.documents.map((doc) => [doc.path, doc]));
   let total = workspace.documents.reduce((sum, doc) => sum + encoder.encode(doc.source).length, 0);
   const added: Document[] = [];
@@ -963,6 +977,8 @@ function addDocuments(incoming: Document[], name?: string): Document[] {
   if (!added.length) return added;
   workspace.documents = [...map.values()].sort((a, b) => comparePaths(a.path, b.path));
   if (name) workspace.name = name;
+  // Files a folder gained on disk join the list where they belong; what is being read stays open.
+  if (!open) { renderFiles(); changed(); return added; }
   filter.value = "";
   const first = added.find((doc) => /^readme\b/i.test(doc.path.split("/").at(-1)!)) ?? added[0];
   foldLarge(first.path);
@@ -975,9 +991,10 @@ function addDocuments(incoming: Document[], name?: string): Document[] {
  * out unless it stays on disk, so opening a project never copies a media library into
  * the account. One picked or dropped by itself always opens.
  */
-async function importFiles(files: disk.Picked[], name = "Your workspace", folder = false) {
-  if (importBusy) return;
+async function importFiles(files: disk.Picked[], name: string | undefined = "Your workspace", folder = false, quiet = false): Promise<number> {
+  if (importBusy) return 0;
   importBusy = true;
+  let count = 0;
   try {
     const incoming: Document[] = [];
     const handles: (FileSystemFileHandle | undefined)[] = [];
@@ -1036,12 +1053,14 @@ async function importFiles(files: disk.Picked[], name = "Your workspace", folder
       bytes += cost;
     }
     if (incoming.length) {
-      const added = addDocuments(incoming, name);
+      const added = addDocuments(incoming, name, !quiet);
+      count = added.length;
       added.forEach((doc, i) => { const handle = handles[i]; if (handle) diskEntries.set(doc.path, { handle, saved: disk.fingerprint(doc.source) }); });
       for (const doc of added) if (!binaryType(doc.path) && !doc.blob) void fileHistory.record(doc.path, doc.source, "opened");
       if (handles.some(Boolean)) { void disk.storeEntries(diskEntries); renderFiles(); void save(); }
     }
-    else if (!needAccount && !media) notice(`No readable files found. Open text files (Markdown, JSON, code, config), PDFs or images up to ${signedIn ? "5 GB" : "4 MB"}.`);
+    if (quiet) return count;
+    if (!incoming.length && !needAccount && !media) notice(`No readable files found. Open text files (Markdown, JSON, code, config), PDFs or images up to ${signedIn ? "5 GB" : "4 MB"}.`);
     if (needAccount) notice(`${needAccount} file(s) skipped: over 4 MB, or past 20 MB and 1,000 files, without an account. ${ACCOUNT_LIMITS}`);
     if (skipped) notice(`${skipped} file(s) skipped: larger than 5 GB.`);
     if (overCount) notice(`${overCount} file(s) skipped: a workspace holds up to ${MAX_ACCOUNT_FILES.toLocaleString()} files.`);
@@ -1053,6 +1072,7 @@ async function importFiles(files: disk.Picked[], name = "Your workspace", folder
       : "A file could not be read. Try selecting it again.");
   }
   finally { importBusy = false; filesInput.value = ""; folderInput.value = ""; }
+  return count;
 }
 
 /** Ask AI about the open file, a folder it is in, or the workspace: text as it reads now. */
@@ -1143,23 +1163,142 @@ async function checkDisk(all = false) {
  * is linked again to the file the desktop app opened at that path, so it is read from disk.
  * With `ask`, and nothing or more than one found, the person points at it in a dialog.
  */
-async function relink(paths: string[], ask = false): Promise<string[]> {
+async function relink(paths: string[], ask = false, search = ask): Promise<string[]> {
   const bridge = disk.desktop;
-  if (!bridge?.findOpened) return [];
+  if (!bridge?.findOpened || !paths.length) return [];
   const linked: string[] = [];
   let found: Record<string, disk.DesktopFile[]> = {};
-  // Asked for (Reload), the desktop app also searches the home folder for the file.
-  try { found = await bridge.findOpened(paths, ask); } catch { /* An older desktop build. */ }
+  // Searching (Reload, or a file known to have come from disk), the desktop app also looks through the home folder.
+  try { found = await bridge.findOpened(paths, search); } catch { /* An older desktop build. */ }
   for (const path of paths) {
     let file = found[path]?.length === 1 ? found[path]![0] : undefined;
     if (!file && ask && bridge.locate) file = await bridge.locate(path.split("/").at(-1)!) ?? undefined;
     if (!file) continue;
     // No fingerprint is -1, so the next check reads the file.
-    diskEntries.set(path, { handle: disk.linkDesktop(file), saved: -1 });
+    const entry = { handle: disk.linkDesktop(file), saved: -1 };
+    diskEntries.set(path, entry);
+    // A large file, PDF or image is read from disk: it has its reader back, so it opens and syncs.
+    const doc = workspace.documents.find((candidate) => candidate.path === path);
+    if (doc?.blob) stored.fromDisk(doc.blob, () => entry.handle.getFile());
     linked.push(path);
   }
   if (linked.length) { void disk.storeEntries(diskEntries); renderFiles(); }
   return linked;
+}
+
+/** A file this device read from disk at some point, whether or not it still has its link there. */
+const cameFromDisk = (path: string) => diskEntries.has(path) || diskSynced.has(path) || disk.lostDesktop().has(path);
+
+/**
+ * Files that are gone from disk leave the list: the disk is the folder, and a row that
+ * opens nothing is only in the way. A file typed in here and not yet on disk is the one
+ * exception, since this copy is the only one: it stays, as a note kept on this device.
+ */
+function dropGone(paths: Iterable<string>) {
+  const drop = new Set<string>();
+  let held = 0;
+  for (const path of new Set(paths)) {
+    const doc = workspace.documents.find((candidate) => candidate.path === path);
+    if (!doc) continue;
+    diskEntries.delete(path);
+    diskSeen.delete(path);
+    if (!doc.blob && !binaryType(path) && typedHere.has(path)) { held++; continue; }
+    drop.add(path);
+    // The text is not lost with the row: History on this device keeps the last version.
+    if (doc.blob) void stored.forget(doc.blob);
+    else if (!binaryType(path)) void fileHistory.record(path, doc.source, "gone from disk");
+    typed(path, false);
+  }
+  if (!drop.size && !held) return;
+  void disk.forget([...drop, ...paths]);
+  void disk.storeEntries(diskEntries);
+  if (drop.size) {
+    const wasActive = drop.has(workspace.active);
+    workspace.documents = workspace.documents.filter((doc) => !drop.has(doc.path));
+    tabs = tabs.filter((path) => !drop.has(path));
+    previousRender = "";
+    if (!workspace.documents.length) openBlank();
+    else if (wasActive) openDocument(tabs.at(-1) ?? workspace.documents[0]!.path, false);
+    else { renderFiles(); renderTabs(); }
+    changed();
+  }
+  const removed = drop.size === 1 ? `${[...drop][0]!.split("/").at(-1)} is no longer on disk and left the list.` : drop.size ? `${drop.size.toLocaleString()} files no longer on disk left the list.` : "";
+  notice(`${removed}${held ? ` ${held} file(s) gone from disk hold edits typed here, so they stay as notes on this device.` : ""}`.trim());
+}
+
+/** Paths the folder rescan already offered this session, so a file the limits refuse is not read again every time. */
+const rescanned = new Set<string>();
+let reconciling = false;
+let lastRescan = 0;
+const RELINK_BATCH = 500;
+/**
+ * The list follows the disk, without anyone opening a folder again:
+ *  - a file that came from disk and lost its link is found again and read from there;
+ *  - a file the disk no longer has leaves the list;
+ *  - a file added to a folder that was opened here joins it (desktop 0.35.0 on).
+ * Runs when the editor starts, when its window gets focus, and when the desktop app sees
+ * an opened folder change.
+ */
+async function reconcileDisk(rescan = false) {
+  if (!workspace || cloudDocument || pasteDocument || reconciling || importBusy) return;
+  reconciling = true;
+  try {
+    const bridge = disk.desktop;
+    if (bridge?.rescan && (rescan || Date.now() - lastRescan > 60_000)) {
+      lastRescan = Date.now();
+      const have = new Set(workspace.documents.map((doc) => doc.path));
+      const fresh = (await bridge.rescan()).filter((file) => file.relative && !have.has(file.relative) && !rescanned.has(file.relative));
+      for (const file of fresh) rescanned.add(file.relative!);
+      if (fresh.length) {
+        const added = await importFiles(await disk.fromDesktop(fresh), undefined, true, true);
+        if (added) notice(added === 1 ? `${fresh.find((file) => workspace.documents.some((doc) => doc.path === file.relative))?.name ?? "A file"} was added on disk and joined the list.` : `${added.toLocaleString()} files added on disk joined the list.`);
+      }
+    }
+    // Lost links first, so a file that is still there is never taken for one that is gone.
+    const unlinked = workspace.documents.filter((doc) => !diskEntries.has(doc.path) && cameFromDisk(doc.path)).map((doc) => doc.path);
+    let relinked = 0;
+    for (let from = 0; from < unlinked.length; from += RELINK_BATCH) {
+      const batch = unlinked.slice(from, from + RELINK_BATCH);
+      const linked = new Set(await relink(batch));
+      relinked += linked.size + (await relink(batch.filter((path) => !linked.has(path)), false, true)).length;
+    }
+    if (relinked) {
+      if (current().blob && diskEntries.has(workspace.active)) { previousRender = ""; renderDocument(); }
+      void checkDisk(true);
+    }
+    const gone: string[] = [];
+    if (bridge?.checkFiles) {
+      // The desktop app says which paths are deleted, as against on a drive that is not plugged in.
+      const onDisk = new Map<string, string>();
+      for (const [path, entry] of diskEntries) { const file = disk.desktopPath(entry.handle); if (file) onDisk.set(file, path); }
+      for (const [path, file] of disk.lostDesktop()) if (!diskEntries.has(path)) onDisk.set(file, path);
+      const states = onDisk.size ? await bridge.checkFiles([...onDisk.keys()]) : {};
+      for (const [file, state] of Object.entries(states)) if (state === "gone") gone.push(onDisk.get(file)!);
+    }
+    // A stored file read from disk whose bytes are nowhere now (not on disk, not kept here,
+    // not on the account) cannot be opened by anything: it leaves too.
+    const orphans = workspace.documents.filter((doc) => doc.blob && !doc.blob.digest && !diskEntries.has(doc.path) && cameFromDisk(doc.path) && !gone.includes(doc.path));
+    if (orphans.length && signedIn) {
+      let complete: Set<string> | undefined;
+      try { complete = new Set((await stored.account()).blobs.filter((blob) => blob.complete).map((blob) => blob.id)); } catch { /* Offline: nothing is dropped on a guess. */ }
+      if (complete) for (const doc of orphans) if (!complete.has(doc.blob!.id) && !await stored.local(doc.blob!)) gone.push(doc.path);
+    }
+    if (gone.length) dropGone(gone);
+  } catch { /* The next focus tries again. */ }
+  finally { reconciling = false; }
+}
+/** A file from disk could not be read: a browser handle says so itself, the desktop app is asked. */
+let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+let lastUnreadable = 0;
+function unreadable(path: string, error?: unknown) {
+  const entry = diskEntries.get(path);
+  if (!entry) return;
+  if (!disk.desktopPath(entry.handle)) { if (disk.notFound(error)) dropGone([path]); return; }
+  // The poll comes round every few seconds; a drive that is not plugged in is not asked about each time.
+  if (Date.now() - lastUnreadable < 30_000) return;
+  lastUnreadable = Date.now();
+  clearTimeout(reconcileTimer);
+  reconcileTimer = setTimeout(() => void reconcileDisk(), 500);
 }
 
 /** Reads a file again from disk now, whatever this copy holds; unsaved typing is asked about first. */
@@ -1203,7 +1342,7 @@ async function checkDiskFile(path: string, reported = false, force = false) {
   if (doc.blob) {
     // A large file is never read to be checked: its size and time come from a stat.
     const seen = await disk.stat(entry.handle);
-    if (!seen) return;
+    if (!seen) { unreadable(path); return; }
     const before = diskSeen.get(path);
     diskSeen.set(path, seen.modified);
     if (before === undefined ? seen.size === doc.blob.size : before === seen.modified) return;
@@ -1215,7 +1354,7 @@ async function checkDiskFile(path: string, reported = false, force = false) {
     return;
   }
   let file: File;
-  try { file = await entry.handle.getFile(); } catch { return; }
+  try { file = await entry.handle.getFile(); } catch (error) { unreadable(path, error); return; }
   if (!reported && !force && diskSeen.get(path) === file.lastModified) return;
   diskSeen.set(path, file.lastModified);
   if (binaryType(path)) {
@@ -1761,6 +1900,10 @@ async function start() {
   watchDesktopFiles();
   // Files whose link to disk was lost are linked again where the desktop app knows the path.
   await relink(workspace.documents.filter((doc) => !diskEntries.has(doc.path)).map((doc) => doc.path));
+  // The list follows the disk from here on: lost files are found again, deleted ones leave, new ones join.
+  void reconcileDisk(true);
+  window.addEventListener("focus", () => void reconcileDisk());
+  disk.desktop?.onFoldersChanged?.(() => void reconcileDisk(true));
   // Files from disk changed while readm3 was closed are picked up now, not one round at a time.
   void checkDisk(true);
   setInterval(() => void checkDisk(), 5000);
