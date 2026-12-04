@@ -1018,3 +1018,45 @@ test("in the desktop app, the list follows the disk: lost files are found again,
   await expect(page.locator("#media-content img")).toBeVisible();
   await expect(page.locator("#code-content")).not.toContainText("not there any more");
 });
+
+test("in the desktop app, a folder listed for the first time adds nothing an earlier open left out; only files added later join", async ({ page }) => {
+  await page.addInitScript(() => {
+    const files = (): Record<string, string> => JSON.parse(localStorage.getItem("test:disk") ?? JSON.stringify({ "/home/me/d/notes.md": "# Notes\n" }));
+    const listed = (path: string) => ({ path, name: path.split("/").at(-1)!, relative: path.slice("/home/me/".length), size: files()[path]!.length });
+    Object.assign(window, {
+      readm3Desktop: {
+        takeLaunchFiles: async () => [],
+        onOpenFiles: () => {},
+        // Opening the folder took one file; the folder holds more than the editor has.
+        pick: async () => [listed("/home/me/d/notes.md")],
+        rescan: async () => Object.keys(files()).map(listed),
+        reopen: async (paths: string[]) => paths.filter((path) => path in files()).map(listed),
+        findOpened: async () => ({}),
+        checkFiles: async (paths: string[]) => Object.fromEntries(paths.map((path) => [path, path in files() ? "here" : "gone"])),
+        stat: async (path: string) => ({ size: files()[path]!.length, modified: 1 }),
+        readFile: async (path: string) => ({ data: new TextEncoder().encode(files()[path]!), modified: 1 }),
+        readRange: async (path: string, start: number, end: number) => new TextEncoder().encode(files()[path]!).slice(start, end),
+        writeFile: async () => {},
+      },
+    });
+  });
+  await page.reload();
+  await page.locator("#open-folder").click();
+  await expect(page.locator('#file-list button[title="d/notes.md"]')).toBeVisible();
+  // A workspace from before folders were listed: no record of what the folder held, and files the open left out.
+  await page.waitForTimeout(600);
+  await page.evaluate(() => new Promise<void>((done) => {
+    localStorage.setItem("test:disk", JSON.stringify({ "/home/me/d/notes.md": "# Notes\n", "/home/me/d/left-out.md": "# Left out\n" }));
+    const open = indexedDB.open("readm3", 1);
+    open.onsuccess = () => { const tx = open.result.transaction("workspace", "readwrite"); tx.objectStore("workspace").delete("disk-scanned"); tx.oncomplete = () => done(); };
+  }));
+  await page.reload();
+  await expect(page.locator('#file-list button[title="d/notes.md"]')).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(page.locator('#file-list button[title="d/left-out.md"]')).toHaveCount(0);
+  // A file that appears after that listing does join.
+  await page.evaluate(() => localStorage.setItem("test:disk", JSON.stringify({ "/home/me/d/notes.md": "# Notes\n", "/home/me/d/left-out.md": "# Left out\n", "/home/me/d/later.md": "# Later\n" })));
+  await page.reload();
+  await expect(page.locator('#file-list button[title="d/later.md"]')).toBeVisible();
+  await expect(page.locator('#file-list button[title="d/left-out.md"]')).toHaveCount(0);
+});

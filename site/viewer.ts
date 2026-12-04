@@ -1247,7 +1247,8 @@ async function reconcileDisk(rescan = false) {
     if (bridge?.rescan && (rescan || Date.now() - lastRescan > 60_000)) {
       lastRescan = Date.now();
       const have = new Set(workspace.documents.map((doc) => doc.path));
-      const fresh = (await bridge.rescan()).filter((file) => file.relative && !have.has(file.relative) && !rescanned.has(file.relative));
+      // Only files that appeared since the folder was last listed: never the ones an earlier open left out.
+      const fresh = (await disk.newSince(await bridge.rescan())).filter((file) => file.relative && !have.has(file.relative) && !rescanned.has(file.relative));
       for (const file of fresh) rescanned.add(file.relative!);
       if (fresh.length) {
         const added = await importFiles(await disk.fromDesktop(fresh), undefined, true, true);
