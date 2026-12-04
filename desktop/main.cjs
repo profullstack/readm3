@@ -19,8 +19,8 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, session, shell
 const { createHash, randomBytes } = require("node:crypto");
 const { createServer } = require("node:http");
 const { watch } = require("node:fs");
-const { open, readFile, readdir, writeFile, stat } = require("node:fs/promises");
-const { basename, dirname, join, resolve } = require("node:path");
+const { copyFile, open, readFile, readdir, rename, writeFile, stat } = require("node:fs/promises");
+const { basename, dirname, join, resolve, sep } = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const ORIGIN = (process.env.READM3_URL || "https://readm3.com").replace(/\/$/, "");
@@ -76,7 +76,11 @@ function watchFolder(folder) {
     watcher = watch(folder, { persistent: false }, (_event, name) => {
       if (!name) return;
       const path = join(folder, name.toString());
-      if (!opened.has(path)) return;
+      if (!opened.has(path)) {
+        // Not a file the editor has: something was added to (or a folder left) an open folder.
+        if (underRoot(path) && !name.toString().startsWith(".")) folderChanged();
+        return;
+      }
       changes.add(path);
       // Sent once the events stop: a save is often a truncate and several writes.
       clearTimeout(flushing);
@@ -96,13 +100,75 @@ function watchFolder(folder) {
     watchers.delete(oldest);
   }
 }
+/** An open folder gained or lost something: the page rescans, once the burst of events is over. */
+let folderChanging;
+function folderChanged() {
+  clearTimeout(folderChanging);
+  folderChanging = setTimeout(() => { if (window && !window.isDestroyed()) window.webContents.send("folders-changed"); }, 800);
+}
+/**
+ * Written beside the list and renamed over it: a process stopped half way through a write
+ * leaves a cut-off list, which reads as "nothing was ever opened" on the next launch, and
+ * every file in the editor then looks as if it had left the disk.
+ */
+async function writeList(file, list) {
+  await writeFile(`${file}.tmp`, JSON.stringify(list));
+  await rename(`${file}.tmp`, file);
+}
+async function readList(file) {
+  for (const candidate of [file, `${file}.bak`]) {
+    try {
+      const list = JSON.parse(await readFile(candidate, "utf8"));
+      if (Array.isArray(list) && list.length) return { list: list.filter((path) => typeof path === "string"), healthy: candidate === file };
+    } catch { /* Missing or cut off: the copy from the last good launch is next. */ }
+  }
+  return { list: [], healthy: false };
+}
 function keep() {
   if (!openedFile || keeping) return;
   keeping = setTimeout(() => {
     keeping = undefined;
-    const kept = [...opened].slice(-KEEP_OPENED);
-    void writeFile(openedFile, JSON.stringify(kept)).catch(() => { /* Watched this session only. */ });
+    void writeList(openedFile, [...opened].slice(-KEEP_OPENED)).catch(() => { /* Watched this session only. */ });
+    void writeList(rootsFile, [...roots]).catch(() => { /* Rescanned this session only. */ });
   }, 1000);
+}
+/**
+ * Folders the person opened. They are walked again (rescan) so the editor's file list
+ * follows the disk: a file added to an open folder appears, a deleted one leaves.
+ */
+const roots = new Set();
+let rootsFile;
+function rememberRoot(folder) {
+  // Never the home folder or anything above it: a rescan would walk everything the person owns.
+  const home = app.getPath("home");
+  if (folder === home || home.startsWith(`${folder}${sep}`) || folder.split(sep).filter(Boolean).length < 2) return;
+  // A folder inside one already kept adds nothing; one that holds kept folders replaces them.
+  for (const root of roots) if (folder === root || folder.startsWith(`${root}${sep}`)) return;
+  for (const root of [...roots]) if (root.startsWith(`${folder}${sep}`)) roots.delete(root);
+  roots.add(folder);
+  keep();
+}
+const underRoot = (path) => { for (const root of roots) if (path.startsWith(`${root}${sep}`)) return true; return false; };
+/**
+ * A file that is not there, told apart from a drive that is not plugged in: with the
+ * volume gone every file under it would look deleted, and the editor drops deleted files.
+ * When the nearest folder that still exists is where volumes are mounted (or /media/<user>),
+ * the volume is what is missing.
+ */
+const MOUNT_PARENTS = new Set(["/", "/mnt", "/media", "/run/media", "/Volumes"]);
+const missing = (error) => error?.code === "ENOENT" || error?.code === "ENOTDIR";
+async function fileState(path) {
+  try { return (await stat(path)).isFile() ? "here" : "gone"; }
+  catch (error) { if (!missing(error)) return "unavailable"; }
+  for (let folder = dirname(path); ; folder = dirname(folder)) {
+    try {
+      await stat(folder);
+      const mounts = MOUNT_PARENTS.has(folder) || ["/media", "/run/media"].includes(dirname(folder)) || /^[A-Za-z]:\\?$/.test(folder);
+      return mounts ? "unavailable" : "gone";
+    } catch (error) {
+      if (!missing(error) || dirname(folder) === folder) return "unavailable";
+    }
+  }
 }
 /** Files waiting for the page to ask for them (it asks once it has loaded). */
 let pending = [];
@@ -137,7 +203,7 @@ async function load(paths, cwd = process.cwd()) {
     const path = resolve(cwd, input);
     try {
       const info = await stat(path);
-      if (info.isDirectory()) await walk(path, basename(path) || path);
+      if (info.isDirectory()) { rememberRoot(path); await walk(path, basename(path) || path); }
       else if (info.isFile()) await add(path, info);
     } catch { /* A path that is not readable is ignored, as an editor would. */ }
   }
@@ -294,8 +360,13 @@ else {
   app.on("open-file", (event, path) => { event.preventDefault(); void openPaths([path]); });
   app.whenReady().then(async () => {
     openedFile = join(app.getPath("userData"), "opened.json");
-    try { for (const path of JSON.parse(await readFile(openedFile, "utf8"))) if (typeof path === "string") opened.add(path); }
-    catch { /* First launch, or an unreadable list: files are watched once opened again. */ }
+    rootsFile = join(app.getPath("userData"), "roots.json");
+    // First launch, or an unreadable list: the copy kept from the last good launch is used.
+    const kept = await readList(openedFile);
+    for (const path of kept.list) opened.add(path);
+    for (const path of (await readList(rootsFile)).list) roots.add(path);
+    // A list that read whole is the next launch's fallback.
+    if (kept.healthy) await copyFile(openedFile, `${openedFile}.bak`).catch(() => { /* No fallback this time. */ });
     // The folders of the most recently opened files are watched again, newest last so they stay.
     for (const path of [...opened].slice(-MAX_WATCHED * 4)) watchFolder(dirname(path));
     keep(); // A file macOS handed over before this point.
@@ -354,6 +425,12 @@ else {
         }
         if (!best) return false;
         remember(best.path);
+        // "notes/a/b.md" found at /x/notes/a/b.md: /x/notes is the folder that was opened.
+        const parts = relative.split("/");
+        if (parts.length > 1) {
+          const tail = parts.slice(1).join(sep);
+          if (best.path.endsWith(`${sep}${tail}`)) rememberRoot(best.path.slice(0, -tail.length - 1));
+        }
         found[relative] = [{ path: best.path, name: best.name, size: best.size }];
         return true;
       };
@@ -390,6 +467,21 @@ else {
       await walk(home, 0);
       for (const relative of missing) await pick(relative, (names.get(basename(relative)) ?? []).filter((path) => matches(path, relative)));
       return found;
+    });
+    // Which files the page has from disk are still there: "gone" is a file deleted, moved or
+    // renamed, which the page then drops from its list; "unavailable" (a drive not plugged
+    // in, no permission) is left alone. Only that one word leaves this process, for any path.
+    ipcMain.handle("check-files", async (event, paths) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (!Array.isArray(paths)) throw new Error("Invalid paths.");
+      const states = {};
+      for (const path of paths) if (typeof path === "string" && resolve(path) === path) states[path] = await fileState(path);
+      return states;
+    });
+    // Every file now under the folders the person opened, so the page's list follows the disk.
+    ipcMain.handle("rescan", async (event) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      return load([...roots]);
     });
     // "Where is this file?": the person points at it in the system dialog, and it is linked again.
     ipcMain.handle("locate", async (event, name) => {
