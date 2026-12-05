@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { Store, HttpError, now } from "./store.ts";
 import type { Accounts } from "./accounts.ts";
 import type { Billing } from "./billing.ts";
+import type { Replicas } from "./replicas.ts";
 import {
   chunkCount, chunkStoredBytes, formatStorage, FREE_STORAGE_BYTES, GiB, isBlobId, MAX_BLOB_BYTES, STORAGE_MICROS_PER_GIB_MONTH,
 } from "../src/blob-store.ts";
@@ -56,6 +57,8 @@ export class Blobs {
   readonly freeBytes: number;
   readonly microsPerGibMonth: number;
   private topups: () => boolean;
+  /** Set when stored files are also kept on the c0mpute network (server/replicas.ts). */
+  replicas?: Replicas;
   constructor(private store: Store, private billing: Billing, options: BlobOptions) {
     store.db.exec(BLOBS_SCHEMA);
     this.dir = options.dir;
@@ -70,7 +73,10 @@ export class Blobs {
   }
 
   account(userId: string) {
+    const copies = this.replicas?.copies(userId);
     return {
+      // How many copies of each file the c0mpute network holds, when it keeps them.
+      ...(copies ? { copiesTarget: 3 } : {}),
       usedBytes: this.used(userId),
       freeBytes: this.freeBytes,
       maxFileBytes: MAX_BLOB_BYTES,
@@ -79,7 +85,7 @@ export class Blobs {
       exempt: this.billing.exempt(userId),
       topups: this.topups(),
       blobs: this.store.all<BlobRow>("SELECT id,size,chunks,stored,complete,createdAt FROM blobs WHERE userId=? ORDER BY createdAt", userId)
-        .map((row) => ({ ...row, complete: !!row.complete })),
+        .map((row) => ({ ...row, complete: !!row.complete, ...(copies ? { copies: copies.get(row.id) ?? 0 } : {}) })),
     };
   }
 
@@ -135,8 +141,22 @@ export class Blobs {
     throw new HttpError(404, "That stored file chunk is not here.");
   }
 
+  /** As chunk(), and a chunk this disk lost is first fetched back from the c0mpute network. */
+  async chunkOrRestore(userId: string, blobId: string, n: number): Promise<string> {
+    try { return this.chunk(userId, blobId, n); }
+    catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 404 || !this.replicas) throw error;
+      let restored = false;
+      try { restored = await this.replicas.restore(userId, blobId, n); }
+      catch (failure) { console.error("readm3 replicas: restore:", failure instanceof Error ? failure.message : failure); }
+      if (!restored) throw error;
+      return this.chunk(userId, blobId, n);
+    }
+  }
+
   remove(userId: string, blobId: string) {
     if (!isBlobId(blobId)) throw new HttpError(400, "Invalid stored file id.");
+    this.replicas?.forget(userId, blobId);
     this.store.run("DELETE FROM blob_chunks WHERE userId=? AND blobId=?", userId, blobId);
     this.store.run("DELETE FROM blobs WHERE userId=? AND id=?", userId, blobId);
     rmSync(this.path(userId, blobId), { recursive: true, force: true });
@@ -191,7 +211,7 @@ export function createBlobApi(blobs: Blobs, accounts: Accounts) {
       if (!/^\d{1,6}$/.test(part)) throw new HttpError(404, "Not found.");
       const n = Number(part);
       if (request.method === "GET") {
-        return new Response(Bun.file(blobs.chunk(user.id, blobId, n)), { headers: { "content-type": "application/octet-stream", "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
+        return new Response(Bun.file(await blobs.chunkOrRestore(user.id, blobId, n)), { headers: { "content-type": "application/octet-stream", "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
       }
       if (request.method !== "PUT") throw new HttpError(405, "Method not allowed.");
       const size = Number(url.searchParams.get("size"));
