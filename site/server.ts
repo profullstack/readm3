@@ -23,7 +23,7 @@ import { applyPass } from "../server/pass.ts";
 import { createOAuth } from "../server/oauth.ts";
 import { createSyncApi } from "../server/sync-api.ts";
 import { Blobs, createBlobApi } from "../server/blobs.ts";
-import { c0mputeNetwork, Replicas } from "../server/replicas.ts";
+import { backupKey, c0mputeNetwork, Replicas } from "../server/replicas.ts";
 import { FileHistory, createFileHistoryApi } from "../server/file-history.ts";
 import { createCrawlGate, type CrawlGate } from "../server/crawl-gate.ts";
 import { createReadGate, type ReadGate } from "../server/read-gate.ts";
@@ -213,7 +213,7 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
   // as they complete, and the database once a day. This disk is then a cache of the files.
   const storageToken = process.env.READM3_C0MPUTE_STORAGE_TOKEN;
   if (storageToken && database !== ":memory:") {
-    const replicas = new Replicas(store, c0mputeNetwork(storageToken, process.env.C0MPUTE_URL || undefined, process.env.C0MPUTE_GATEWAY_URL || undefined), blobs.dir, database);
+    const replicas = new Replicas(store, c0mputeNetwork(storageToken, process.env.C0MPUTE_URL || undefined, process.env.C0MPUTE_GATEWAY_URL || undefined), blobs.dir, database, backupKey(process.env.READM3_BACKUP_KEY));
     blobs.replicas = replicas;
     const round = () => void replicas.tick().then((done) => { if (done.published) console.log(`readm3 replicas: published ${done.published}, waiting ${done.waiting}`, JSON.stringify(replicas.summary())); })
       .catch((error) => console.error("readm3 replicas:", error instanceof Error ? error.message : error));
