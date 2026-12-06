@@ -7,7 +7,7 @@ import { Store } from "../store.ts";
 import { Accounts } from "../accounts.ts";
 import { Billing } from "../billing.ts";
 import { Blobs, createBlobApi } from "../blobs.ts";
-import { Replicas, type ReplicaNetwork } from "../replicas.ts";
+import { openBackup, Replicas, type ReplicaNetwork } from "../replicas.ts";
 import { CHUNK_BYTES, decryptChunk, encryptChunk, newBlobRef, type BlobRef } from "../../src/blob-store.ts";
 import { verifiedAccount } from "./fixtures.ts";
 
@@ -41,7 +41,8 @@ async function fixture() {
   const accounts = new Accounts(store.db, "http://localhost", async () => {});
   const blobs = new Blobs(store, new Billing(store, null), { dir: join(root, "blobs"), freeBytes: 64 * 1024 * 1024 });
   const { network, objects } = fakeNetwork();
-  const replicas = new Replicas(store, network, blobs.dir, database);
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const replicas = new Replicas(store, network, blobs.dir, database, key);
   blobs.replicas = replicas;
   const api = createBlobApi(blobs, accounts);
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (request) => await api(request) || new Response("Missing", { status: 404 }) });
@@ -55,7 +56,7 @@ async function fixture() {
       expect((await call(`/${ref.id}/${n}?size=${ref.size}`, "PUT", await encryptChunk(ref, n, bytes.subarray(start, start + CHUNK_BYTES)) as BodyInit)).ok).toBe(true);
     expect((await call(`/${ref.id}/complete`, "POST")).ok).toBe(true);
   }
-  return { root, store, blobs, replicas, objects, alice, call, put };
+  return { root, store, blobs, replicas, objects, alice, call, put, key, network, database };
 }
 
 test("a complete stored file is published to the network, and its copies are counted up to three", async () => {
@@ -122,7 +123,16 @@ test("the database is backed up to the network once a day, as a readable SQLite 
   await f.replicas.tick();
   const backups = [...f.objects.values()].filter((object) => object.name.startsWith("readm3-db-"));
   expect(backups.length).toBe(1);
-  expect(new TextDecoder().decode(gunzipSync(backups[0]!.bytes).subarray(0, 15))).toBe("SQLite format 3");
+  // What leaves the server is AES-256-GCM ciphertext: nothing of the database reads in it, and a wrong key opens nothing.
+  expect(new TextDecoder().decode(backups[0]!.bytes.subarray(0, 5))).toBe("RM3B1");
+  expect(Buffer.from(backups[0]!.bytes).includes("SQLite format 3")).toBe(false);
+  expect(() => openBackup(backups[0]!.bytes, new Uint8Array(32))).toThrow();
+  expect(new TextDecoder().decode(gunzipSync(openBackup(backups[0]!.bytes, f.key)).subarray(0, 15))).toBe("SQLite format 3");
   expect(f.replicas.summary().lastBackup?.ref).toStartWith("c0p1:");
   expect(existsSync(join(f.root, "test.sqlite.backup"))).toBe(false);
+  // Without a key the database is not sent at all.
+  const keyless = new Replicas(f.store, f.network, f.blobs.dir, f.database);
+  f.store.run("DELETE FROM db_backups");
+  await keyless.tick();
+  expect([...f.objects.values()].filter((object) => object.name.startsWith("readm3-db-")).length).toBe(1);
 });

@@ -19,10 +19,38 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { Store, now } from "./store.ts";
 
 export const TARGET_COPIES = 3;
+
+/**
+ * The database backup is encrypted here before it leaves, with AES-256-GCM under a key
+ * only this service holds (READM3_BACKUP_KEY, 32 bytes as base64). Stored files are
+ * already AES-256 under keys that never leave the person's devices, but the database is
+ * plain to this server, and the network's own sealing wraps its keys with X25519, which
+ * a quantum computer would break: a copy recorded today could be opened later. A
+ * symmetric 256-bit key does not have that weakness.
+ */
+const BACKUP_MAGIC = Buffer.from("RM3B1");
+export function sealBackup(plain: Uint8Array, key: Uint8Array): Uint8Array {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  return Buffer.concat([BACKUP_MAGIC, iv, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+}
+export function openBackup(sealed: Uint8Array, key: Uint8Array): Uint8Array {
+  const bytes = Buffer.from(sealed);
+  if (!bytes.subarray(0, 5).equals(BACKUP_MAGIC)) throw new Error("not a readm3 database backup");
+  const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(5, 17));
+  decipher.setAuthTag(bytes.subarray(-16));
+  return Buffer.concat([decipher.update(bytes.subarray(17, -16)), decipher.final()]);
+}
+/** The backup key from its base64 form; undefined unless it is exactly 32 bytes. */
+export function backupKey(base64: string | undefined): Uint8Array | undefined {
+  const key = base64 ? Buffer.from(base64, "base64") : undefined;
+  return key?.byteLength === 32 ? key : undefined;
+}
 /** One network object holds this much of a file at most (c0mpute's limit is 200 MiB an object). */
 export const PACK_BYTES = 160 * 1024 * 1024;
 /** c0mpute allows 60 upload sessions an hour for the account; the rest is left for other uses. */
@@ -81,7 +109,7 @@ type ReplicaRow = { userId: string; blobId: string; part: number; firstChunk: nu
 export class Replicas {
   private uploads: number[] = [];
   private running = false;
-  constructor(private store: Store, private network: ReplicaNetwork, private dir: string, private database?: string) {
+  constructor(private store: Store, private network: ReplicaNetwork, private dir: string, private database?: string, private key?: Uint8Array) {
     store.db.exec(REPLICAS_SCHEMA);
   }
 
@@ -161,7 +189,8 @@ export class Replicas {
 
   /** The database as one compressed file on the network, once a day. */
   private async backup(): Promise<void> {
-    if (!this.database || this.database === ":memory:" || !this.allowed()) return;
+    // No key, no backup: the database never leaves this server under weaker protection.
+    if (!this.database || this.database === ":memory:" || !this.key || !this.allowed()) return;
     const last = this.store.get<{ createdAt: string }>("SELECT createdAt FROM db_backups ORDER BY id DESC LIMIT 1");
     if (last && Date.now() - Date.parse(last.createdAt) < BACKUP_MS) return;
     const copy = `${this.database}.backup`;
@@ -169,9 +198,9 @@ export class Replicas {
     try {
       // A consistent copy while the server keeps writing.
       this.store.db.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`);
-      const packed = gzipSync(readFileSync(copy));
+      const packed = sealBackup(gzipSync(readFileSync(copy)), this.key);
       this.uploads.push(Date.now());
-      const stored = await this.network.put(packed, `readm3-db-${now().slice(0, 10)}.sqlite.gz`);
+      const stored = await this.network.put(packed, `readm3-db-${now().slice(0, 10)}.sqlite.gz.aes`);
       this.store.run("INSERT INTO db_backups (siteId,key,ref,bytes,createdAt) VALUES (?,?,?,?,?)", stored.siteId, stored.key, stored.ref, packed.byteLength, now());
       console.log(`readm3 replicas: database backup ${stored.ref} (${packed.byteLength} bytes)`);
     } finally { rmSync(copy, { force: true }); }
