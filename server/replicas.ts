@@ -201,14 +201,17 @@ export class Replicas {
         `SELECT b.userId AS userId, b.id AS id, b.chunks AS chunks FROM blobs b
          WHERE b.complete=1 AND b.chunks > COALESCE((SELECT SUM(r.chunks) FROM blob_replicas r WHERE r.userId=b.userId AND r.blobId=b.id),0)
          ORDER BY b.createdAt LIMIT 50`);
+      // The database first: it holds every workspace, and a backlog of files must not use up the hour's uploads before it.
+      try { await this.backup(); } catch (error) { console.error("readm3 replicas: database backup:", error instanceof Error ? error.message : error); }
       for (const blob of pending()) {
         if (!this.allowed()) break;
         try { await this.publish(blob); published++; }
         catch (error) { console.error(`readm3 replicas: ${blob.id}:`, error instanceof Error ? error.message : error); }
       }
-      try { await this.backup(); } catch (error) { console.error("readm3 replicas: database backup:", error instanceof Error ? error.message : error); }
       await this.verify();
-      return { published, waiting: pending().length };
+      const waiting = this.store.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM blobs b WHERE b.complete=1 AND b.chunks > COALESCE((SELECT SUM(r.chunks) FROM blob_replicas r WHERE r.userId=b.userId AND r.blobId=b.id),0)")!.count;
+      return { published, waiting };
     } finally { this.running = false; }
   }
 
