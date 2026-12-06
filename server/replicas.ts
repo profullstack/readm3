@@ -66,6 +66,7 @@ export const REPLICAS_SCHEMA = `
     copies INTEGER NOT NULL DEFAULT 0, checkedAt TEXT, createdAt TEXT NOT NULL,
     PRIMARY KEY(userId, blobId, part)
   );
+  CREATE TABLE IF NOT EXISTS replica_uploads (at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS db_backups (
     id INTEGER PRIMARY KEY AUTOINCREMENT, siteId TEXT NOT NULL, key TEXT NOT NULL, ref TEXT NOT NULL,
     bytes INTEGER NOT NULL, copies INTEGER NOT NULL DEFAULT 0, checkedAt TEXT, createdAt TEXT NOT NULL
@@ -107,7 +108,7 @@ type Pending = { userId: string; id: string; chunks: number };
 type ReplicaRow = { userId: string; blobId: string; part: number; firstChunk: number; chunks: number; bytes: number; siteId: string; key: string; copies: number };
 
 export class Replicas {
-  private uploads: number[] = [];
+  private blockedUntil = 0;
   private running = false;
   constructor(private store: Store, private network: ReplicaNetwork, private dir: string, private database?: string, private key?: Uint8Array) {
     store.db.exec(REPLICAS_SCHEMA);
@@ -115,10 +116,22 @@ export class Replicas {
 
   private path(userId: string, blobId: string, n: number) { return join(this.dir, userId, blobId, String(n)); }
 
+  /**
+   * Uploads in the last hour are counted in the database, not in memory: a restart (every
+   * deploy) must not forget them, or the next round overruns the network's hourly limit.
+   */
   private allowed(): boolean {
-    const hourAgo = Date.now() - 3600_000;
-    this.uploads = this.uploads.filter((at) => at > hourAgo);
-    return this.uploads.length < UPLOADS_PER_HOUR;
+    if (Date.now() < this.blockedUntil) return false;
+    const hourAgo = new Date(Date.now() - 3600_000).toISOString();
+    this.store.run("DELETE FROM replica_uploads WHERE at<?", hourAgo);
+    return this.store.get<{ count: number }>("SELECT COUNT(*) AS count FROM replica_uploads")!.count < UPLOADS_PER_HOUR;
+  }
+  private spend() { this.store.run("INSERT INTO replica_uploads (at) VALUES (?)", new Date().toISOString()); }
+  /** The network said the hour's uploads are used (another client of the same account, say): nothing more is tried for a while. */
+  private refused(error: unknown): boolean {
+    if (!/per hour|429|rate/i.test(error instanceof Error ? error.message : String(error))) return false;
+    this.blockedUntil = Date.now() + 15 * 60_000;
+    return true;
   }
 
   /** How many network copies each of an account's stored files has: the fewest among its parts, 0 before it is published. */
@@ -155,7 +168,7 @@ export class Replicas {
         pack.set(chunk, offset);
         offset += chunk.byteLength;
       }
-      this.uploads.push(Date.now());
+      this.spend();
       const stored = await this.network.put(pack, `readm3-${blob.id}-${part}`);
       // The file may have been removed while this part was uploading: then nothing is recorded.
       if (!this.store.get("SELECT 1 FROM blobs WHERE userId=? AND id=? AND complete=1", blob.userId, blob.id)) return;
@@ -199,7 +212,7 @@ export class Replicas {
       // A consistent copy while the server keeps writing.
       this.store.db.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`);
       const packed = sealBackup(gzipSync(readFileSync(copy)), this.key);
-      this.uploads.push(Date.now());
+      this.spend();
       const stored = await this.network.put(packed, `readm3-db-${now().slice(0, 10)}.sqlite.gz.aes`);
       this.store.run("INSERT INTO db_backups (siteId,key,ref,bytes,createdAt) VALUES (?,?,?,?,?)", stored.siteId, stored.key, stored.ref, packed.byteLength, now());
       console.log(`readm3 replicas: database backup ${stored.ref} (${packed.byteLength} bytes)`);
@@ -231,11 +244,15 @@ export class Replicas {
          WHERE b.complete=1 AND b.chunks > COALESCE((SELECT SUM(r.chunks) FROM blob_replicas r WHERE r.userId=b.userId AND r.blobId=b.id),0)
          ORDER BY b.createdAt LIMIT 50`);
       // The database first: it holds every workspace, and a backlog of files must not use up the hour's uploads before it.
-      try { await this.backup(); } catch (error) { console.error("readm3 replicas: database backup:", error instanceof Error ? error.message : error); }
+      try { await this.backup(); } catch (error) { if (!this.refused(error)) console.error("readm3 replicas: database backup:", error instanceof Error ? error.message : error); }
       for (const blob of pending()) {
         if (!this.allowed()) break;
         try { await this.publish(blob); published++; }
-        catch (error) { console.error(`readm3 replicas: ${blob.id}:`, error instanceof Error ? error.message : error); }
+        catch (error) {
+          // The hour's uploads are used: one line, and the rest wait, not one failure per file.
+          if (this.refused(error)) { console.error("readm3 replicas: the network's hourly upload limit is reached; continuing later"); break; }
+          console.error(`readm3 replicas: ${blob.id}:`, error instanceof Error ? error.message : error);
+        }
       }
       await this.verify();
       const waiting = this.store.get<{ count: number }>(
