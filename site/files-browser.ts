@@ -18,7 +18,6 @@ import { modal, outputLink } from "./cloud.ts";
 import * as stored from "./blobs.ts";
 import * as publicSync from "./public-sync.ts";
 import { bytesOf, type Document } from "./workspace.ts";
-import { escape } from "./html.ts";
 import { openCheckout } from "./history-panel.ts";
 import type { Picked } from "./disk.ts";
 
@@ -41,7 +40,25 @@ export interface FilesHost {
 
 type Item = { kind: "folder"; name: string; path: string; files: number } | { kind: "file"; name: string; path: string; doc: Document; size: number };
 
-const LOCK = `<svg class="fb-lock" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+type Child = Node | string | null | undefined;
+/** A DOM element with attributes and children; text is always text, never markup. */
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+  for (const child of children) if (child !== null && child !== undefined && child !== "") el.append(child);
+  return el;
+}
+const SVG = "http://www.w3.org/2000/svg";
+function lockIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG, "svg");
+  for (const [name, value] of Object.entries({ class: "fb-lock", "aria-hidden": "true", width: "14", height: "14", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" })) svg.setAttribute(name, value);
+  const rect = document.createElementNS(SVG, "rect");
+  for (const [name, value] of Object.entries({ x: "4", y: "11", width: "16", height: "10", rx: "2" })) rect.setAttribute(name, value);
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", "M8 11V7a4 4 0 0 1 8 0v4");
+  svg.append(rect, path);
+  return svg;
+}
 const FOLDERS_KEY = "readm3:empty-folders";
 const VIEW_KEY = "readm3:files-view";
 const parentOf = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
@@ -95,28 +112,24 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
 
   const saveFolders = () => { try { localStorage.setItem(FOLDERS_KEY, JSON.stringify([...emptyFolders])); } catch { /* Kept for this session. */ } };
 
-  root.innerHTML = `
-    <div class="fb-head">
-      <nav class="fb-crumbs" aria-label="Folder"></nav>
-      <div class="fb-tools">
-        <button class="fb-btn primary" data-act="upload">Upload files</button>
-        <button class="fb-btn" data-act="upload-folder">Upload folder</button>
-        <button class="fb-btn" data-act="new-folder">New folder</button>
-        <div class="fb-view" role="group" aria-label="View"><button data-view="grid" title="Grid">▦</button><button data-view="list" title="List">☰</button></div>
-        <button class="fb-btn ghost" data-act="close" title="Back to the editor (Esc)">Done</button>
-      </div>
-    </div>
-    <div class="fb-storage" role="status"></div>
-    <div class="fb-body" tabindex="-1"><div class="fb-items"></div></div>
-    <div class="fb-drop" aria-hidden="true"><div><strong>Drop to upload</strong><span class="fb-drop-to"></span></div></div>
-    <input type="file" class="fb-input-files" multiple hidden>
-    <input type="file" class="fb-input-folder" webkitdirectory multiple hidden>`;
-  const crumbsEl = root.querySelector<HTMLElement>(".fb-crumbs")!;
-  const itemsEl = root.querySelector<HTMLElement>(".fb-items")!;
-  const storageEl = root.querySelector<HTMLElement>(".fb-storage")!;
-  const dropEl = root.querySelector<HTMLElement>(".fb-drop")!;
-  const filesInput = root.querySelector<HTMLInputElement>(".fb-input-files")!;
-  const folderInput = root.querySelector<HTMLInputElement>(".fb-input-folder")!;
+  const crumbsEl = h("nav", { class: "fb-crumbs", "aria-label": "Folder" });
+  const itemsEl = h("div", { class: "fb-items" });
+  const storageEl = h("div", { class: "fb-storage", role: "status" });
+  const filesInput = h("input", { type: "file", class: "fb-input-files", multiple: "", hidden: "" });
+  const folderInput = h("input", { type: "file", class: "fb-input-folder", webkitdirectory: "", multiple: "", hidden: "" });
+  root.replaceChildren(
+    h("div", { class: "fb-head" }, crumbsEl, h("div", { class: "fb-tools" },
+      h("button", { class: "fb-btn primary", "data-act": "upload" }, "Upload files"),
+      h("button", { class: "fb-btn", "data-act": "upload-folder" }, "Upload folder"),
+      h("button", { class: "fb-btn", "data-act": "new-folder" }, "New folder"),
+      h("div", { class: "fb-view", role: "group", "aria-label": "View" },
+        h("button", { "data-view": "grid", title: "Grid" }, "▦"), h("button", { "data-view": "list", title: "List" }, "☰")),
+      h("button", { class: "fb-btn ghost", "data-act": "close", title: "Back to the editor (Esc)" }, "Done"))),
+    storageEl,
+    h("div", { class: "fb-body", tabindex: "-1" }, itemsEl),
+    h("div", { class: "fb-drop", "aria-hidden": "true" }, h("div", {}, h("strong", {}, "Drop to upload"), h("span", { class: "fb-drop-to" }))),
+    filesInput, folderInput,
+  );
 
   function items(): Item[] {
     const docs = host.documents();
@@ -160,7 +173,8 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
 
   function renderStorage() {
     if (!host.signedIn()) {
-      storageEl.innerHTML = `${LOCK}<span>Files stay on this device. <a href="/account?next=%2Fviewer%3Ffiles%3D1">Sign in</a> for <strong>5 GB free</strong> on the c0mpute storage network, end-to-end encrypted.</span>`;
+      storageEl.replaceChildren(lockIcon(), h("span", {}, "Files stay on this device. ", h("a", { href: "/account?next=%2Fviewer%3Ffiles%3D1" }, "Sign in"),
+        " for ", h("strong", {}, "5 GB free"), " on the c0mpute storage network, end-to-end encrypted."));
       return;
     }
     const used = usage?.usedBytes ?? 0;
@@ -168,10 +182,15 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const pct = Math.min(100, used / free * 100);
     const over = used > free;
     const price = usage ? `$${(usage.microsPerGibMonth / 1e6).toFixed(2)}/GB a month` : "pay as you go";
-    storageEl.innerHTML = `${LOCK}
-      <span class="fb-meter${over ? " over" : pct >= 80 ? " near" : ""}" aria-hidden="true"><span style="width:${pct.toFixed(1)}%"></span></span>
-      <span>${usage ? `${escape(formatStorage(used))} of ${escape(free % 1024 ** 3 === 0 ? `${free / 1024 ** 3} GB` : formatStorage(free))} free` : "5 GB free"} · end-to-end encrypted on the c0mpute storage network${usage?.copiesTarget ? `, ${usage.copiesTarget} copies` : ""}${over ? ` · over the free tier: ${escape(price)}` : ` · then ${escape(price)}`}</span>
-      ${over || pct >= 80 ? `<button class="fb-btn small" data-act="add-funds">Add funds</button>` : ""}`;
+    const freeText = free % 1024 ** 3 === 0 ? `${free / 1024 ** 3} GB` : formatStorage(free);
+    const fill = h("span");
+    fill.style.width = `${pct.toFixed(1)}%`;
+    storageEl.replaceChildren(
+      lockIcon(),
+      h("span", { class: `fb-meter${over ? " over" : pct >= 80 ? " near" : ""}`, "aria-hidden": "true" }, fill),
+      h("span", {}, `${usage ? `${formatStorage(used)} of ${freeText} free` : "5 GB free"} · end-to-end encrypted on the c0mpute storage network${usage?.copiesTarget ? `, ${usage.copiesTarget} copies` : ""}${over ? ` · over the free tier: ${price}` : ` · then ${price}`}`),
+      ...over || pct >= 80 ? [h("button", { class: "fb-btn small", "data-act": "add-funds" }, "Add funds")] : [],
+    );
   }
 
   async function refreshUsage() {
@@ -188,10 +207,8 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const list = items();
     itemsEl.replaceChildren();
     if (!list.length) {
-      const empty = document.createElement("div");
-      empty.className = "fb-empty";
-      empty.innerHTML = `<div class="fb-empty-art" aria-hidden="true"></div><h3>${folder ? "This folder is empty" : "No files yet"}</h3><p>Drag files or folders here, or use Upload. Everything is private and end-to-end encrypted unless you make it world readable.</p>`;
-      itemsEl.append(empty);
+      itemsEl.append(h("div", { class: "fb-empty" }, h("div", { class: "fb-empty-art", "aria-hidden": "true" }), h("h3", {}, folder ? "This folder is empty" : "No files yet"),
+        h("p", {}, "Drag files or folders here, or use Upload. Everything is private and end-to-end encrypted unless you make it world readable.")));
       return;
     }
     for (const item of list) itemsEl.append(card(item));
@@ -206,11 +223,12 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const own = publicSync.linkAt(item.path);
     const inherited = !own ? publicSync.covering(item.path) : undefined;
     const meta = item.kind === "folder" ? `${item.files.toLocaleString()} file${item.files === 1 ? "" : "s"}` : formatStorage(item.size);
-    el.innerHTML = `<button class="fb-open" title="${escape(item.path)}"><span class="fb-icon ${icon.tone}" aria-hidden="true">${escape(icon.glyph)}</span><span class="fb-name">${escape(item.name)}</span><span class="fb-meta">${escape(meta)}</span></button>
-      ${own || inherited ? `<span class="fb-public" title="${own ? "World readable" : `World readable through ${escape(inherited!.path)}`}">🌐</span>` : ""}
-      <button class="fb-more" aria-label="Actions for ${escape(item.name)}" aria-haspopup="menu">⋯</button>`;
-    el.querySelector<HTMLButtonElement>(".fb-open")!.onclick = () => item.kind === "folder" ? go(item.path) : host.open(item.path);
-    el.querySelector<HTMLButtonElement>(".fb-more")!.onclick = (event) => { event.stopPropagation(); openMenu(item, event.currentTarget as HTMLElement); };
+    const open = h("button", { class: "fb-open", title: item.path },
+      h("span", { class: `fb-icon ${icon.tone}`, "aria-hidden": "true" }, icon.glyph), h("span", { class: "fb-name" }, item.name), h("span", { class: "fb-meta" }, meta));
+    const more = h("button", { class: "fb-more", "aria-label": `Actions for ${item.name}`, "aria-haspopup": "menu" }, "⋯");
+    el.append(open, own || inherited ? h("span", { class: "fb-public", title: own ? "World readable" : `World readable through ${inherited!.path}` }, "🌐") : "", more);
+    open.onclick = () => item.kind === "folder" ? go(item.path) : host.open(item.path);
+    more.onclick = (event) => { event.stopPropagation(); openMenu(item, more); };
     el.addEventListener("contextmenu", (event) => { event.preventDefault(); openMenu(item, el, event.clientX, event.clientY); });
     el.addEventListener("dragstart", (event) => {
       dragPaths = [item.path];
@@ -311,15 +329,17 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const box = modal(`Share ${item.name}`);
     const own = publicSync.linkAt(item.path);
     const inherited = !own ? publicSync.covering(item.path) : undefined;
-    box.body.innerHTML = `<form class="cloud-form fb-readable">
-      <p>${item.kind === "folder" ? "Files in this folder are" : "This file is"} private and <strong>end-to-end encrypted</strong>: only your devices can read ${item.kind === "folder" ? "them" : "it"}.</p>
-      <label class="fb-check"><input type="checkbox" name="readable"${own ? " checked" : ""}> <span><strong>Make world readable</strong><br><small>Anyone with the link can read ${item.kind === "folder" ? "this folder and everything in it, including files added later" : "this file, and its later edits"}. A readable copy is kept on readm3.com until you untick this.</small></span></label>
-      ${inherited ? `<p class="fb-note">Already world readable through the folder <strong>${escape(inherited.path)}</strong>.</p>` : ""}
-      <p class="error"></p><div class="fb-link"></div></form>`;
-    const form = box.body.querySelector("form")!;
-    const check = form.querySelector<HTMLInputElement>("input[name=readable]")!;
-    const linkBox = form.querySelector<HTMLElement>(".fb-link")!;
-    const error = form.querySelector<HTMLElement>(".error")!;
+    const folderItem = item.kind === "folder";
+    const check = h("input", { type: "checkbox", name: "readable" });
+    check.checked = !!own;
+    const error = h("p", { class: "error" });
+    const linkBox = h("div", { class: "fb-link" });
+    box.body.replaceChildren(h("form", { class: "cloud-form fb-readable" },
+      h("p", {}, `${folderItem ? "Files in this folder are" : "This file is"} private and `, h("strong", {}, "end-to-end encrypted"), `: only your devices can read ${folderItem ? "them" : "it"}.`),
+      h("label", { class: "fb-check" }, check, " ", h("span", {}, h("strong", {}, "Make world readable"), h("br"),
+        h("small", {}, `Anyone with the link can read ${folderItem ? "this folder and everything in it, including files added later" : "this file, and its later edits"}. A readable copy is kept on readm3.com until you untick this.`))),
+      inherited ? h("p", { class: "fb-note" }, "Already world readable through the folder ", h("strong", {}, inherited.path), ".") : null,
+      error, linkBox));
     const showLink = () => { linkBox.replaceChildren(); const link = publicSync.linkAt(item.path); if (link) outputLink(linkBox, link.url); };
     showLink();
     check.onchange = async () => {
