@@ -27,13 +27,15 @@ export interface FilesHost {
   open(path: string): void;
   /** Adds files under `folder` ("" for the top), without leaving the browser. */
   add(files: Picked[], folder: string): Promise<number>;
-  /** Renames or moves a file or folder; returns why not, or null when done. */
-  move(from: string, to: string): string | null;
+  /** Renames or moves a file or folder; resolves to why not, or null when done. */
+  move(from: string, to: string): Promise<string | null>;
   /** Removes files and folders from the workspace (never from the disk they came from). */
   remove(paths: string[]): void;
   /** Whether a path is read from a file on this computer, which keeps its own name. */
   onDisk(path: string): boolean;
   signedIn(): boolean;
+  /** The readm3 folder on this computer (desktop app, signed in), or null where there is none. */
+  folder(): { on: boolean; root?: string; set(on: boolean): Promise<void>; show(): void } | null;
   notice(message: string): void;
   close(): void;
 }
@@ -41,6 +43,38 @@ export interface FilesHost {
 type Item = { kind: "folder"; name: string; path: string; files: number } | { kind: "file"; name: string; path: string; doc: Document; size: number };
 
 type Child = Node | string | null | undefined;
+
+/**
+ * A question in the page, not window.prompt/confirm: the desktop app (Electron) has no
+ * prompt() at all, and a page dialog looks like the rest of readm3. Resolves to null on cancel.
+ */
+function askText(title: string, label: string, value: string, action: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const box = modal(title);
+    const input = h("input", { type: "text", "aria-label": label, autocomplete: "off" });
+    input.value = value;
+    let answer: string | null = null;
+    const form = h("form", { class: "cloud-form" }, h("label", {}, label, input), h("button", { class: "primary-action" }, action));
+    form.onsubmit = (event) => { event.preventDefault(); answer = input.value; box.close(); };
+    box.dialog.addEventListener("close", () => resolve(answer));
+    box.body.append(form);
+    input.focus();
+    input.select();
+  });
+}
+function askYes(title: string, text: string, action: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const box = modal(title);
+    let yes = false;
+    const go = h("button", { class: "primary-action danger-action" }, action);
+    const no = h("button", { type: "button" }, "Cancel");
+    go.onclick = () => { yes = true; box.close(); };
+    no.onclick = () => box.close();
+    box.dialog.addEventListener("close", () => resolve(yes));
+    box.body.append(h("p", {}, text), h("div", { class: "cloud-actions" }, go, no));
+    go.focus();
+  });
+}
 /** A DOM element with attributes and children; text is always text, never markup. */
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -171,7 +205,34 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     parts.forEach((part, i) => { const sep = document.createElement("span"); sep.className = "fb-sep"; sep.textContent = "/"; crumbsEl.append(sep); crumb(part, parts.slice(0, i + 1).join("/"), i === parts.length - 1); });
   }
 
+  /** Desktop only: the readm3 folder switch under the storage strip. */
+  /** Desktop only: the readm3 folder switch under the storage strip. Built once and updated, so a click never lands on a replaced box. */
+  let folderRow: { row: HTMLElement; toggle: HTMLInputElement; note: HTMLElement; show: HTMLButtonElement; on?: boolean } | undefined;
+  function renderFolder() {
+    const folder = host.folder();
+    if (!folder) { folderRow?.row.remove(); folderRow = undefined; return; }
+    if (!folderRow) {
+      const toggle = h("input", { type: "checkbox", class: "fb-folder-toggle" });
+      const note = h("span", { class: "fb-folder-note" });
+      const show = h("button", { class: "fb-btn small", "data-act": "show-folder" }, "Show folder");
+      const row = h("div", { class: "fb-folder" }, h("label", { class: "fb-check-inline" }, toggle, " ", h("strong", {}, "readm3 folder on this computer")), note, show);
+      toggle.onchange = async () => {
+        toggle.disabled = true;
+        try { await host.folder()?.set(toggle.checked); } finally { toggle.disabled = false; if (folderRow) folderRow.on = undefined; renderFolder(); }
+      };
+      storageEl.after(row);
+      folderRow = { row, toggle, note, show };
+    }
+    // Only when the state itself changed: a render during a click must not undo the click.
+    if (folderRow.on !== folder.on) { folderRow.on = folder.on; folderRow.toggle.checked = folder.on; }
+    folderRow.note.textContent = folder.on
+      ? `${folder.root ?? "~/readm3"}: your files, kept in step both ways. Deleted files go to the system trash.`
+      : "Keep every file in a real folder (~/readm3) that other apps can open and save to, like a sync app.";
+    folderRow.show.hidden = !folder.on;
+  }
+
   function renderStorage() {
+    renderFolder();
     if (!host.signedIn()) {
       storageEl.replaceChildren(lockIcon(), h("span", {}, "Files stay on this device. ", h("a", { href: "/account?next=%2Fviewer%3Ffiles%3D1" }, "Sign in"),
         " for ", h("strong", {}, "5 GB free"), " on the c0mpute storage network, end-to-end encrypted."));
@@ -260,7 +321,7 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
       event.preventDefault();
       event.stopPropagation();
       hideDrop();
-      if (dragPaths.length) { const from = dragPaths; dragPaths = []; for (const source of from) moveTo(source, join(path, nameOf(source))); }
+      if (dragPaths.length) { const from = dragPaths; dragPaths = []; void (async () => { for (const source of from) await moveTo(source, join(path, nameOf(source))); })(); }
       else void upload(event.dataTransfer!, path);
     });
   }
@@ -281,13 +342,13 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     publicSync.schedule();
   }
 
-  function moveTo(from: string, to: string) {
+  async function moveTo(from: string, to: string) {
     if (from === to) return;
     if (emptyFolders.has(from)) {
       emptyFolders.delete(from); emptyFolders.add(to); saveFolders();
       if (!host.documents().some((doc) => doc.path.startsWith(`${from}/`))) { render(); return; }
     }
-    const problem = host.move(from, to);
+    const problem = await host.move(from, to);
     if (problem) { host.notice(problem); return; }
     void publicSync.moved(from, to);
     render();
@@ -312,9 +373,9 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     add(item.kind === "folder" ? "Open folder" : "Open", () => item.kind === "folder" ? go(item.path) : host.open(item.path));
     add(publicSync.linkAt(item.path) ? "World readable… ✓" : "Make world readable…", () => readableDialog(item));
     if (item.kind === "file") add("Download", () => void download(item));
-    add("Rename", () => rename(item));
-    add("Move to…", () => moveDialog(item));
-    add("Delete", () => remove(item), true);
+    add("Rename", () => void rename(item));
+    add("Move to…", () => void moveDialog(item));
+    add("Delete", () => void remove(item), true);
     document.body.append(menu);
     const box = anchor.getBoundingClientRect();
     const left = x ?? box.right - 180;
@@ -359,27 +420,27 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     };
   }
 
-  function rename(item: Item) {
+  async function rename(item: Item) {
     if (host.onDisk(item.path)) { host.notice(`${item.name} is read from a file on this computer; rename it there.`); return; }
-    const name = prompt(`Rename ${item.name}`, item.name)?.trim();
+    const name = (await askText(`Rename ${item.name}`, "New name", item.name, "Rename"))?.trim();
     if (!name || name === item.name) return;
     if (name.includes("/") || name === "." || name === "..") { host.notice("A name cannot contain / or be . or .."); return; }
-    moveTo(item.path, join(parentOf(item.path), name));
+    void moveTo(item.path, join(parentOf(item.path), name));
   }
 
-  function moveDialog(item: Item) {
+  async function moveDialog(item: Item) {
     if (host.onDisk(item.path)) { host.notice(`${item.name} is read from a file on this computer; move it there.`); return; }
-    const target = prompt(`Move ${item.name} to which folder? (empty for My files)`, parentOf(item.path))?.trim().replace(/^\/+|\/+$/g, "");
+    const target = (await askText(`Move ${item.name}`, "To folder (empty for My files)", parentOf(item.path), "Move"))?.trim().replace(/^\/+|\/+$/g, "");
     if (target === undefined || target === null) return;
     if (target.split("/").some((part) => part === "." || part === "..")) { host.notice("That is not a folder path."); return; }
     if (target === item.path || target.startsWith(`${item.path}/`)) { host.notice("A folder cannot move inside itself."); return; }
-    moveTo(item.path, join(target, item.name));
+    void moveTo(item.path, join(target, item.name));
   }
 
-  function remove(item: Item) {
+  async function remove(item: Item) {
     const docs = host.documents().filter((doc) => doc.path === item.path || doc.path.startsWith(`${item.path}/`));
     const what = item.kind === "folder" ? `the folder ${item.name} and its ${docs.length.toLocaleString()} file${docs.length === 1 ? "" : "s"}` : item.name;
-    if (!confirm(`Delete ${what} from readm3? Files on your computer are not touched.`)) return;
+    if (!await askYes(`Delete ${item.name}?`, `Delete ${what} from readm3?${host.folder()?.on ? " Files in your readm3 folder go to the system trash; files opened from elsewhere on this computer are not touched." : " Files on your computer are not touched."}`, "Delete")) return;
     emptyFolders.forEach((path) => { if (path === item.path || path.startsWith(`${item.path}/`)) emptyFolders.delete(path); });
     saveFolders();
     if (docs.length) host.remove(docs.map((doc) => doc.path));
@@ -400,8 +461,8 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     } catch (error) { host.notice(error instanceof Error ? error.message : "The file could not be downloaded."); }
   }
 
-  function newFolder() {
-    const name = prompt("New folder name")?.trim();
+  async function newFolder() {
+    const name = (await askText("New folder", "Folder name", "", "Create"))?.trim();
     if (!name) return;
     if (name.includes("/") || name === "." || name === "..") { host.notice("A name cannot contain / or be . or .."); return; }
     const path = join(folder, name);
@@ -416,9 +477,10 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const act = target.dataset.act;
     if (act === "upload") filesInput.click();
     else if (act === "upload-folder") folderInput.click();
-    else if (act === "new-folder") newFolder();
+    else if (act === "new-folder") void newFolder();
     else if (act === "close") host.close();
     else if (act === "add-funds") openCheckout("storage");
+    else if (act === "show-folder") host.folder()?.show();
   });
   const fromInput = async (input: HTMLInputElement) => {
     const files = [...input.files ?? []].map((file) => ({ file, path: file.webkitRelativePath || file.name }));

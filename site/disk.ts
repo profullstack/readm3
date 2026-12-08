@@ -113,6 +113,13 @@ interface DesktopBridge {
   rescan?(): Promise<DesktopFile[]>;
   /** Absent before 0.35.0: an opened folder gained or lost a file. */
   onFoldersChanged?(callback: () => void): void;
+  /** Absent before 0.36.0: the readm3 folder (~/readm3), the account's files as a real folder. */
+  mirrorStart?(): Promise<{ root: string; sep: string; files: DesktopFile[] }>;
+  mirrorStop?(): Promise<void>;
+  mirrorWrite?(relative: string, data: string | Uint8Array, offset: number, done: boolean, replace?: boolean): Promise<{ exists?: boolean; written?: boolean; file?: DesktopFile }>;
+  mirrorMove?(from: string, relative: string): Promise<DesktopFile>;
+  mirrorTrash?(path: string): Promise<void>;
+  mirrorShow?(): Promise<void>;
 }
 
 /** A browser handle whose file is no longer there (deleted, moved or renamed). */

@@ -18,6 +18,13 @@ async function setPassphrase(page: Page) {
   await expect(dialog).toBeHidden();
 }
 const item = (page: Page, name: string) => page.locator(".fb-item").filter({ has: page.locator(".fb-name", { hasText: new RegExp(`^${name.replace(/\./g, "\\.")}$`) }) });
+/** Fills the page's own question dialog (not window.prompt, which the desktop app lacks). */
+async function answer(page: Page, title: string, value: string) {
+  const dialog = page.getByRole("dialog", { name: title });
+  await dialog.locator("input").fill(value);
+  await dialog.locator("button.primary-action").click();
+  await expect(dialog).toBeHidden();
+}
 async function menu(page: Page, name: string, action: string) {
   await item(page, name).hover();
   await item(page, name).locator(".fb-more").click();
@@ -43,8 +50,8 @@ test("files are uploaded into folders, moved by drag and drop, and readable by o
   await expect(page.locator(".fb-storage")).toContainText("of 5 GB free");
   await expect(page.locator(".fb-storage")).toContainText("c0mpute storage network");
 
-  page.once("dialog", (dialog) => void dialog.accept("docs"));
   await page.getByRole("button", { name: "New folder" }).click();
+  await answer(page, "New folder", "docs");
   await item(page, "docs").locator(".fb-open").click();
   await expect(page.locator(".fb-crumb[aria-current=page]")).toHaveText("docs");
   await page.locator(".fb-input-files").setInputFiles([{ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Launch notes\n\nPublic soon.") }]);
@@ -83,8 +90,8 @@ test("files are uploaded into folders, moved by drag and drop, and readable by o
 
   // A rename inside the readable folder follows to the public copy.
   await item(page, "docs").locator(".fb-open").click();
-  page.once("dialog", (prompt) => void prompt.accept("plan.md"));
   await menu(page, "notes.md", "Rename");
+  await answer(page, "Rename notes.md", "plan.md");
   await expect(item(page, "plan.md")).toBeVisible();
   await expect.poll(async () => (await stranger.request.get(`${url}/plan.md?raw`)).status(), { timeout: 15_000 }).toBe(200);
   expect((await stranger.request.get(`${url}/notes.md?raw`)).status()).toBe(404);

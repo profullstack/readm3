@@ -10,6 +10,12 @@
  * handed over by the desktop's "Open with", are listed here and read by the page
  * through preload.cjs, which can read and write only files this process listed.
  *
+ * The readm3 folder (~/readm3, turned on in the editor): the account's files as a real folder.
+ * The page writes files the account has into it (mirror-write), moves them (mirror-move) and
+ * sends deleted ones to the trash (mirror-trash); this process only ever touches paths inside
+ * that one folder for those, and the folder is rescanned and watched like any opened folder,
+ * with paths relative to it ("notes/todo.md", no "readm3/" in front).
+ *
  * readm3:// links ("Open in app" on readm3.com) open a readm3.com page in this window, and
  * "Sign in with your browser" signs the window in through the system browser, where the
  * person's password manager is: OAuth with a loopback redirect, then one exchange of the
@@ -19,7 +25,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, session, shell
 const { createHash, randomBytes } = require("node:crypto");
 const { createServer } = require("node:http");
 const { watch } = require("node:fs");
-const { copyFile, open, readFile, readdir, rename, writeFile, stat } = require("node:fs/promises");
+const { appendFile, copyFile, mkdir, open, readFile, readdir, rename, writeFile, stat } = require("node:fs/promises");
 const { basename, dirname, join, resolve, sep } = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 
@@ -149,6 +155,20 @@ function rememberRoot(folder) {
   keep();
 }
 const underRoot = (path) => { for (const root of roots) if (path.startsWith(`${root}${sep}`)) return true; return false; };
+/** ~/readm3 while the readm3 folder is on; its files are listed relative to it. */
+let mirrorRoot;
+const MIRROR_PART = ".readm3-part";
+/** A path inside the readm3 folder from a workspace path, or an error for anything that would leave it. */
+function mirrorPath(relative) {
+  if (!mirrorRoot) throw new Error("The readm3 folder is off.");
+  if (typeof relative !== "string" || !relative || relative.length > 1024 || /[\u0000-\u001f]/.test(relative)) throw new Error("Invalid path.");
+  const parts = relative.split("/");
+  if (parts.some((part) => !part || part === "." || part === ".." || part.includes("\\"))) throw new Error("Invalid path.");
+  const path = join(mirrorRoot, ...parts);
+  if (!path.startsWith(`${mirrorRoot}${sep}`)) throw new Error("Invalid path.");
+  return path;
+}
+const inMirror = (path) => !!mirrorRoot && typeof path === "string" && resolve(path) === path && path.startsWith(`${mirrorRoot}${sep}`);
 /**
  * A file that is not there, told apart from a drive that is not plugged in: with the
  * volume gone every file under it would look deleted, and the editor drops deleted files.
@@ -190,9 +210,10 @@ async function load(paths, cwd = process.cwd()) {
   const walk = async (directory, prefix) => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (files.length >= MAX_FILES) return;
-      if (entry.name.startsWith(".") || IGNORED.has(entry.name)) continue;
+      // Dotfiles, build output, and half-written files (a download in progress, an editor's backup).
+      if (entry.name.startsWith(".") || IGNORED.has(entry.name) || entry.name.endsWith(MIRROR_PART) || entry.name.endsWith("~")) continue;
       const path = join(directory, entry.name);
-      const relative = `${prefix}/${entry.name}`;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       try {
         if (entry.isDirectory()) await walk(path, relative);
         else if (entry.isFile() && !NEVER.test(entry.name)) await add(path, await stat(path), relative);
@@ -203,7 +224,9 @@ async function load(paths, cwd = process.cwd()) {
     const path = resolve(cwd, input);
     try {
       const info = await stat(path);
-      if (info.isDirectory()) { rememberRoot(path); await walk(path, basename(path) || path); }
+      // The readm3 folder is the account itself: its files keep their account paths.
+      if (info.isDirectory() && path === mirrorRoot) await walk(path, "");
+      else if (info.isDirectory()) { rememberRoot(path); await walk(path, basename(path) || path); }
       else if (info.isFile()) await add(path, info);
     } catch { /* A path that is not readable is ignored, as an editor would. */ }
   }
@@ -530,6 +553,77 @@ else {
     // The person chose the folder in the system dialog, so readm3's own pages may have it.
     session.defaultSession.on("file-system-access-restricted", (details, callback) => {
       callback(trusted(details.origin) ? "allow" : "deny");
+    });
+    // The readm3 folder on: made if missing, then listed and watched with the opened folders.
+    ipcMain.handle("mirror-start", async (event) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      mirrorRoot = join(app.getPath("home"), "readm3");
+      await mkdir(mirrorRoot, { recursive: true });
+      // Kept apart from rememberRoot, which would list it as "readm3/…".
+      for (const root of [...roots]) if (root === mirrorRoot || root.startsWith(`${mirrorRoot}${sep}`)) roots.delete(root);
+      roots.add(mirrorRoot);
+      keep();
+      watchFolder(mirrorRoot);
+      return { root: mirrorRoot, sep, files: await load([mirrorRoot]) };
+    });
+    // Off: no longer listed or written. Its files stay where they are.
+    ipcMain.handle("mirror-stop", async (event) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (mirrorRoot) { roots.delete(mirrorRoot); keep(); }
+      mirrorRoot = undefined;
+    });
+    // A file the account has, written into the readm3 folder a piece at a time (offset 0 starts
+    // it, `done` puts it in place). Never over a file already there unless `replace`: that one
+    // is the person's, and the page links it instead.
+    ipcMain.handle("mirror-write", async (event, relative, data, offset, done, replace) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      const path = mirrorPath(relative);
+      if (!replace && offset === 0) {
+        try { const info = await stat(path); if (info.isFile()) { remember(path); return { exists: true, file: { path, name: basename(path), relative, size: info.size } }; } }
+        catch (error) { if (!missing(error)) throw error; }
+      }
+      const part = `${path}${MIRROR_PART}`;
+      await mkdir(dirname(path), { recursive: true });
+      const bytes = typeof data === "string" ? Buffer.from(data) : Buffer.from(data ?? []);
+      if (offset === 0) await writeFile(part, bytes); else await appendFile(part, bytes);
+      if (!done) return { written: true };
+      await rename(part, path);
+      remember(path);
+      const info = await stat(path);
+      return { file: { path, name: basename(path), relative, size: info.size } };
+    });
+    // Renamed or moved in the editor: the same on disk, inside the readm3 folder only.
+    ipcMain.handle("mirror-move", async (event, from, relative) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (!inMirror(from)) throw new Error("Only files in the readm3 folder move from here.");
+      const path = mirrorPath(relative);
+      try { await stat(path); throw new Error(`${relative} already exists in the readm3 folder.`); }
+      catch (error) { if (!missing(error)) throw error; }
+      await mkdir(dirname(path), { recursive: true });
+      await rename(from, path);
+      opened.delete(from);
+      remember(path);
+      const info = await stat(path);
+      return { path, name: basename(path), relative, size: info.size };
+    });
+    // Deleted in the editor or on another device: to the system trash, never erased, so it can be taken back.
+    ipcMain.handle("mirror-trash", async (event, path) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (!inMirror(path)) throw new Error("Only files in the readm3 folder go to the trash from here.");
+      try { await shell.trashItem(path); }
+      catch (error) {
+        if (missing(error)) return;
+        // No trash (some Linux setups): kept beside the folder instead, never deleted.
+        const keepDir = join(mirrorRoot, ".trash");
+        await mkdir(keepDir, { recursive: true });
+        await rename(path, join(keepDir, `${Date.now()}-${basename(path)}`));
+      }
+      opened.delete(path);
+    });
+    // The folder itself, in the system file manager.
+    ipcMain.handle("mirror-show", async (event) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (mirrorRoot) await shell.openPath(mirrorRoot);
     });
     ipcMain.handle("write-file", async (event, path, data) => {
       if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");

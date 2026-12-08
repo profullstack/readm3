@@ -18,6 +18,8 @@ export interface SyncWorkspace {
     enabled(): boolean; set(on: boolean): void; now(): Promise<void>; changePassphrase(userId: string): void; forgetPassphrase(userId: string): Promise<void>;
     /** Files larger than this many MB stay on this device; 0 syncs every file. */
     limit: { get(): number; set(mb: number): void; fallback: number };
+    /** The readm3 folder on this computer (desktop app only). */
+    folder?: { on(): boolean; set(on: boolean): Promise<void> };
   };
   read(): SyncedWorkspace;
   settings(): ReaderSettings;
@@ -117,7 +119,19 @@ export async function showSync(workspace: SyncWorkspace) {
       limitLabel.append(skip, " Don't sync files larger than ", size, " MB. They stay on this device.");
       const e2e = document.createElement("p");
       e2e.textContent = "End-to-end encrypted: files are compressed and encrypted on this device with your sync passphrase before upload. readm3.com cannot read them.";
-      box.body.append(autoLabel, limitLabel, e2e);
+      box.body.append(autoLabel, limitLabel);
+      const { folder } = workspace.auto;
+      if (folder) {
+        const folderLabel = document.createElement("label");
+        const mirror = document.createElement("input");
+        mirror.type = "checkbox";
+        mirror.id = "sync-folder";
+        mirror.checked = folder.on();
+        mirror.onchange = async () => { mirror.disabled = true; try { await folder.set(mirror.checked); } finally { mirror.disabled = false; mirror.checked = folder.on(); } };
+        folderLabel.append(mirror, " Keep a readm3 folder on this computer (~/readm3): every file, both ways, for other apps to open and save. Deleted files go to the system trash.");
+        box.body.append(folderLabel);
+      }
+      box.body.append(e2e);
       const actions = document.createElement("div");
       actions.className = "cloud-actions";
       const act = (label: string, run: () => void | Promise<void>) => {

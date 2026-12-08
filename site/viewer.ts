@@ -9,7 +9,7 @@ import { showSync } from "./sync.ts";
 import { askPassphrase, autoSyncEnabled, DEFAULT_SYNC_LIMIT_MB, forgetPassphrase, schedule as scheduleSync, setAutoSync, setSyncLimitMb, startAutoSync, syncLimitMb, syncNow } from "./autosync.ts";
 import { renderMarkdown } from "../src/markdown.ts";
 import type { Flavor } from "../src/flavors.ts";
-import type { ReaderSettings } from "../src/sync-schema.ts";
+import { syncablePath, type ReaderSettings } from "../src/sync-schema.ts";
 import { toHtml } from "./html.ts";
 import { renderCode, type CodeView } from "./code-view.ts";
 import { renderTable } from "./table-view.ts";
@@ -93,7 +93,8 @@ const diskDirect = (): boolean => { try { return localStorage.getItem("readm3:di
 let diskWriteTimer: ReturnType<typeof setTimeout> | undefined;
 let diskWritePath = "";
 function writeThrough(path: string) {
-  if (!diskDirect() || !diskEntries.has(path)) return;
+  // Files in the readm3 folder are always written through: the folder is the account.
+  if ((!diskDirect() && !mirrorFile(path)) || !diskEntries.has(path)) return;
   if (diskWritePath && diskWritePath !== path) void flushToDisk();
   diskWritePath = path;
   clearTimeout(diskWriteTimer);
@@ -349,14 +350,22 @@ async function applySynced(incoming: Workspace | undefined, settings: ReaderSett
       // Straight to disk: a file another device changed is written to its file here too,
       // unless the file changed on disk meanwhile (then the disk wins, as everywhere else).
       const before = new Map(workspace.documents.map((doc) => [doc.path, doc]));
-      const toDisk = diskDirect() ? incoming.documents.filter((doc) => {
+      const toDisk = incoming.documents.filter((doc) => {
         const old = before.get(doc.path);
-        return !!old && diskEntries.has(doc.path) && !doc.blob && !binaryType(doc.path) && doc.source !== old.source && !unsavedOnDisk(old);
-      }).map((doc) => doc.path) : [];
+        return (diskDirect() || !!mirrorFile(doc.path)) && !!old && diskEntries.has(doc.path) && !doc.blob && !binaryType(doc.path) && doc.source !== old.source && !unsavedOnDisk(old);
+      }).map((doc) => doc.path);
+      // The readm3 folder follows: deleted elsewhere goes to the trash here (if unchanged on disk).
+      const keepFromFolder = await mirrorBeforeSync(before, incoming);
       await persist(incoming);
       workspace = incoming;
       reattachDisk();
       for (const path of toDisk) void queueDisk(() => syncedToDisk(path));
+      if (keepFromFolder.length) {
+        void disk.fromDesktop(keepFromFolder).then((picked) => importFiles(picked, workspace.name, true, true)).then((count) => {
+          if (count) notice(`${count} file(s) deleted on another device had changed in your readm3 folder, so they were kept.`);
+        });
+      }
+      scheduleMirror(500);
       filter.value = "";
       foldLarge(workspace.active);
     }
@@ -379,6 +388,7 @@ function changed() {
   saveTimer = setTimeout(() => void save(), 300);
   // A file inside something made world readable is sent again a few seconds later.
   publicSync.schedule();
+  scheduleMirror();
   if (filesBrowser && !filesPane.hidden) filesBrowser.render();
 }
 
@@ -1236,6 +1246,8 @@ function dropGone(paths: Iterable<string>) {
 function removeDocuments(paths: string[]) {
   const drop = new Set(paths.filter((path) => workspace.documents.some((doc) => doc.path === path)));
   if (!drop.size) return;
+  // Files in the readm3 folder go to the system trash with it; files opened from elsewhere stay on disk.
+  for (const path of drop) { const file = mirrorFile(path); if (file) void disk.desktop?.mirrorTrash?.(file).catch(() => notice(`${path.split("/").at(-1)} could not be moved to the trash.`)); }
   for (const path of drop) {
     const doc = workspace.documents.find((candidate) => candidate.path === path)!;
     diskEntries.delete(path);
@@ -1258,16 +1270,28 @@ function removeDocuments(paths: string[]) {
 }
 
 /** Renamed or moved in the Files browser. Files read from disk keep the disk's name. */
-function moveDocuments(from: string, to: string): string | null {
+async function moveDocuments(from: string, to: string): Promise<string | null> {
   const moving = workspace.documents.filter((doc) => doc.path === from || doc.path.startsWith(`${from}/`));
   if (!moving.length) return `${from.split("/").at(-1)} is not in this workspace.`;
-  if (moving.some((doc) => diskEntries.has(doc.path))) return "Files read from this computer keep their own names and folders; rename or move them on disk.";
+  if (moving.some((doc) => diskEntries.has(doc.path) && !mirrorFile(doc.path))) return "Files read from elsewhere on this computer keep their own names and folders; rename or move them on disk.";
   const target = (path: string) => to + path.slice(from.length);
   const others = workspace.documents.filter((doc) => !moving.includes(doc)).map((doc) => doc.path);
   const taken = new Set(others);
   const clash = moving.find((doc) => taken.has(target(doc.path)) || others.some((path) => path.startsWith(`${target(doc.path)}/`) || target(doc.path).startsWith(`${path}/`)));
   if (clash) return `${target(clash.path).split("/").at(-1)} already exists there.`;
   const renamed = new Map(moving.map((doc) => [doc.path, target(doc.path)]));
+  // In the readm3 folder the files move on disk too, before the workspace changes.
+  for (const doc of moving) {
+    const file = mirrorFile(doc.path);
+    if (!file) continue;
+    try {
+      const moved = await disk.desktop!.mirrorMove!(file, renamed.get(doc.path)!);
+      const entry = diskEntries.get(doc.path)!;
+      diskEntries.delete(doc.path);
+      diskEntries.set(renamed.get(doc.path)!, { handle: disk.linkDesktop(moved), saved: entry.saved });
+    } catch (error) { return error instanceof Error ? error.message : "The file could not be moved in the readm3 folder."; }
+  }
+  void disk.storeEntries(diskEntries);
   for (const doc of moving) doc.path = renamed.get(doc.path)!;
   for (const [before, after] of renamed) if (typedHere.has(before)) { typed(before, false); typed(after, true); }
   const activeMoved = renamed.has(workspace.active);
@@ -1292,14 +1316,192 @@ function showFiles(open: boolean, folder?: string) {
     add: (files, folder) => importFiles(files.map((picked) => ({ ...picked, path: folder ? `${folder}/${picked.path}` : picked.path })), workspace.name, false, false, true),
     move: moveDocuments,
     remove: removeDocuments,
-    onDisk: (path) => workspace.documents.some((doc) => (doc.path === path || doc.path.startsWith(`${path}/`)) && diskEntries.has(doc.path)),
+    onDisk: (path) => workspace.documents.some((doc) => (doc.path === path || doc.path.startsWith(`${path}/`)) && diskEntries.has(doc.path) && !mirrorFile(doc.path)),
     signedIn: () => signedIn,
+    folder: () => mirrorAvailable() && signedIn ? { on: mirrorOn(), root: mirrorRoot, set: setMirror, show: () => void disk.desktop?.mirrorShow?.() } : null,
     notice,
     close: () => showFiles(false),
   });
   document.body.classList.toggle("browsing-files", open);
   element("files-browser-toggle").setAttribute("aria-pressed", String(open));
   if (open) filesBrowser.show(folder); else { filesBrowser.hide(); reader.focus(); }
+}
+
+/*
+ * The readm3 folder (desktop app, signed in, turned on): ~/readm3 holds the account's files as
+ * a real folder, both ways. Its files are ordinary disk-linked documents, so everything the
+ * editor already does for files from disk applies: saves elsewhere are read in, edits here are
+ * written through, files added to the folder join (rescan), files deleted from it leave.
+ * What this adds:
+ *  - a file the account has and this computer does not is written into the folder;
+ *  - a file deleted on another device goes to the trash here, only if it is unchanged on disk
+ *    (changed, it stays and is sent back up as a file of its own: nothing is lost);
+ *  - rename, move and delete in Files do the same in the folder (delete = trash).
+ */
+const MIRROR_KEY = "readm3:mirror";
+const MIRROR_BATCH_FILES = 200;
+const MIRROR_BATCH_BYTES = 256 * 1024 * 1024;
+const MIRROR_PIECE = 8 * 1024 * 1024;
+let mirrorRoot: string | undefined;
+let mirrorSep = "/";
+let mirrorTimer: ReturnType<typeof setTimeout> | undefined;
+let mirrorRunning = false;
+let mirrorAgain = false;
+/** Files whose newer version (from another device) replaces the one in the folder on the next pass. */
+const mirrorReplace = new Set<string>();
+const mirrorAvailable = () => !!disk.desktop?.mirrorStart;
+const mirrorSetting = (): boolean => { try { return localStorage.getItem(MIRROR_KEY) === "on"; } catch { return false; } };
+const mirrorOn = () => !!mirrorRoot;
+function mirrorFile(path: string): string | undefined {
+  const entry = diskEntries.get(path);
+  const file = entry && disk.desktopPath(entry.handle);
+  return mirrorRoot && file && file.startsWith(`${mirrorRoot}${mirrorSep}`) ? file : undefined;
+}
+
+async function setMirror(on: boolean) {
+  try { localStorage.setItem(MIRROR_KEY, on ? "on" : "off"); } catch { /* Session only. */ }
+  if (on) await startMirror();
+  else {
+    clearTimeout(mirrorTimer);
+    try { await disk.desktop?.mirrorStop?.(); } catch { /* Already off. */ }
+    mirrorRoot = undefined;
+    notice("The readm3 folder is off. Its files stay where they are on this computer.");
+  }
+  filesBrowser?.render();
+}
+
+async function startMirror() {
+  if (!mirrorAvailable() || !signedIn || !mirrorSetting() || cloudDocument || pasteDocument) return;
+  try {
+    const started = await disk.desktop!.mirrorStart!();
+    mirrorRoot = started.root;
+    mirrorSep = started.sep;
+    // What the folder already holds: a file the workspace has at that path is linked (the disk
+    // copy wins, the editor's is kept in History); anything else joins the workspace.
+    const have = new Map(workspace.documents.map((doc) => [doc.path, doc]));
+    const join: disk.DesktopFile[] = [];
+    for (const file of started.files) {
+      if (!file.relative) continue;
+      const doc = have.get(file.relative);
+      if (!doc) { join.push(file); continue; }
+      const entry = diskEntries.get(file.relative);
+      if (entry && disk.desktopPath(entry.handle) !== file.path) continue; // Linked to a file elsewhere: that one stays its source.
+      if (!entry) {
+        const linked = { handle: disk.linkDesktop(file), saved: -1 };
+        diskEntries.set(file.relative, linked);
+        if (doc.blob) stored.fromDisk(doc.blob, () => linked.handle.getFile());
+      }
+    }
+    void disk.storeEntries(diskEntries);
+    if (join.length) await importFiles(await disk.fromDesktop(join), workspace.name, true, true);
+    void checkDisk(true);
+    scheduleMirror(300);
+  } catch (error) {
+    mirrorRoot = undefined;
+    notice(`The readm3 folder could not start: ${error instanceof Error ? error.message : "unknown error"}.`);
+  }
+}
+
+function scheduleMirror(delay = 2000) {
+  if (!mirrorRoot) return;
+  clearTimeout(mirrorTimer);
+  mirrorTimer = setTimeout(() => void mirrorPass(), delay);
+}
+
+/** One file of the account into the folder; returns false when it has to wait (not uploaded yet, offline). */
+async function writeMirror(doc: Document): Promise<boolean> {
+  const bridge = disk.desktop!;
+  const replace = mirrorReplace.has(doc.path);
+  let data: Blob | string;
+  if (doc.blob && !doc.source) {
+    try { data = await stored.bytes(doc.blob); } catch { return false; }
+  } else data = binaryType(doc.path) ? new Blob([bytesOf(doc).buffer as ArrayBuffer]) : doc.source;
+  let result: Awaited<ReturnType<NonNullable<typeof bridge.mirrorWrite>>>;
+  if (typeof data === "string") result = await bridge.mirrorWrite!(doc.path, data, 0, true, replace);
+  else {
+    result = {};
+    if (data.size === 0) result = await bridge.mirrorWrite!(doc.path, new Uint8Array(), 0, true, replace);
+    for (let start = 0; start < data.size; start += MIRROR_PIECE) {
+      const end = Math.min(data.size, start + MIRROR_PIECE);
+      result = await bridge.mirrorWrite!(doc.path, new Uint8Array(await data.slice(start, end).arrayBuffer()), start, end >= data.size, replace);
+      if (result.exists) break;
+    }
+  }
+  if (!result.file) return false;
+  mirrorReplace.delete(doc.path);
+  // Already there (the person's own file): linked, read on the next check, and the disk copy wins.
+  const saved = result.exists || doc.blob || binaryType(doc.path) ? -1 : disk.fingerprint(doc.source);
+  const entry = { handle: disk.linkDesktop(result.file), saved };
+  diskEntries.set(doc.path, entry);
+  if (doc.blob) stored.fromDisk(doc.blob, () => entry.handle.getFile());
+  return true;
+}
+
+/** Writes what the account has and the folder does not, a batch at a time. */
+async function mirrorPass() {
+  if (!mirrorRoot || !disk.desktop?.mirrorWrite) return;
+  if (mirrorRunning) { mirrorAgain = true; return; }
+  mirrorRunning = true;
+  let written = 0;
+  let waiting = false;
+  try {
+    let bytes = 0;
+    const todo = workspace.documents.filter((doc) => (!diskEntries.has(doc.path) || mirrorReplace.has(doc.path)) && !disk.lostDesktop().has(doc.path) && syncablePath(doc.path));
+    for (const doc of todo) {
+      if (written >= MIRROR_BATCH_FILES || bytes >= MIRROR_BATCH_BYTES) { waiting = true; break; }
+      try {
+        if (await writeMirror(doc)) { written++; bytes += doc.blob?.size ?? doc.source.length; }
+        else waiting = true;
+      } catch (error) { console.warn("readm3 folder:", doc.path, error instanceof Error ? error.message : error); waiting = true; }
+    }
+    if (written) { void disk.storeEntries(diskEntries); renderFiles(); void checkDisk(true); }
+  } finally {
+    mirrorRunning = false;
+    if (mirrorAgain) { mirrorAgain = false; scheduleMirror(500); }
+    else if (waiting) scheduleMirror(written ? 500 : 60_000);
+  }
+}
+
+/**
+ * Before another device's workspace replaces this one: files it no longer has go to the trash
+ * if the folder's copy is the one last synced. A copy changed on disk is kept and comes back as
+ * a file of its own once the new workspace is in. Files whose newer version came from another
+ * device are rewritten. Returns what to bring back.
+ */
+async function mirrorBeforeSync(before: Map<string, Document>, incoming: Workspace): Promise<disk.DesktopFile[]> {
+  if (!mirrorRoot || !disk.desktop?.mirrorTrash) return [];
+  const next = new Map(incoming.documents.map((doc) => [doc.path, doc]));
+  const keep: disk.DesktopFile[] = [];
+  for (const [path, old] of before) {
+    const file = mirrorFile(path);
+    if (!file) continue;
+    const entry = diskEntries.get(path)!;
+    const now = next.get(path);
+    if (now) {
+      // A large file, PDF or image another device replaced: the folder gets the new one, unless it changed here too.
+      if ((now.blob?.id ?? now.source) !== (old.blob?.id ?? old.source) && (now.blob || binaryType(path))) {
+        const info = await disk.stat(entry.handle);
+        if (info && info.size === (old.blob?.size ?? Math.floor(old.source.length * 3 / 4))) mirrorReplace.add(path);
+      }
+      continue;
+    }
+    let unchanged = false;
+    try {
+      if (old.blob || binaryType(path)) { const info = await disk.stat(entry.handle); unchanged = !!info && info.size === (old.blob?.size ?? Math.floor(old.source.length * 3 / 4)); }
+      else unchanged = (await (await entry.handle.getFile()).text()) === old.source;
+    } catch { unchanged = false; }
+    if (unchanged && !typedHere.has(path)) {
+      try { await disk.desktop.mirrorTrash(file); } catch { continue; }
+      diskEntries.delete(path);
+      diskSeen.delete(path);
+      void disk.forget([path]);
+    } else {
+      diskEntries.delete(path);
+      keep.push({ path: file, name: file.split(mirrorSep).at(-1)!, relative: path });
+    }
+  }
+  void disk.storeEntries(diskEntries);
+  return keep;
 }
 
 /** Paths the folder rescan already offered this session, so a file the limits refuse is not read again every time. */
@@ -1324,7 +1526,11 @@ async function reconcileDisk(rescan = false) {
       lastRescan = Date.now();
       const have = new Set(workspace.documents.map((doc) => doc.path));
       // Only files that appeared since the folder was last listed: never the ones an earlier open left out.
-      const fresh = (await disk.newSince(await bridge.rescan())).filter((file) => file.relative && !have.has(file.relative) && !rescanned.has(file.relative));
+      const listed = await bridge.rescan();
+      // The readm3 folder is the account: any file in it the workspace does not have is new.
+      const inFolder = (file: disk.DesktopFile) => !!mirrorRoot && file.path.startsWith(`${mirrorRoot}${mirrorSep}`);
+      const fresh = [...listed.filter((file) => inFolder(file) && file.relative && !have.has(file.relative)),
+        ...(await disk.newSince(listed.filter((file) => !inFolder(file)))).filter((file) => file.relative && !have.has(file.relative) && !rescanned.has(file.relative))];
       for (const file of fresh) rescanned.add(file.relative!);
       if (fresh.length) {
         const added = await importFiles(await disk.fromDesktop(fresh), undefined, true, true);
@@ -1577,6 +1783,7 @@ function bindEvents() {
     auto: {
       enabled: autoSyncEnabled, set: setAutoSync, now: syncNow, changePassphrase: (userId) => void askPassphrase("create", userId), forgetPassphrase,
       limit: { get: syncLimitMb, set: setSyncLimitMb, fallback: DEFAULT_SYNC_LIMIT_MB },
+      ...mirrorAvailable() ? { folder: { on: mirrorOn, set: setMirror } } : {},
     },
     read: () => workspace,
     settings: () => ({ theme: theme.value, flavor: flavor.value as Flavor }),
@@ -1970,6 +2177,8 @@ async function start() {
   element("usage").onclick = showUsage;
   await refreshAccount();
   window.addEventListener("focus", () => void refreshAccount());
+  // The readm3 folder, when it is on for this computer.
+  void startMirror();
   const params = new URLSearchParams(location.search);
   if (params.has("new")) { element("new-file").click(); history.replaceState(null, "", "/viewer"); }
   // readm3.com/talk lands here.

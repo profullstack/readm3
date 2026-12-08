@@ -894,6 +894,15 @@ move, download, delete, or make something world readable. Grid and list views.
   seconds later; a rename keeps the address. Unticking deletes the copy and the key.
   Readable copies count against the same 5 GB. Raw files are served sandboxed (no script
   runs on readm3.com) and every public page is `noindex`.
+- **The readm3 folder (desktop app)**: tick *readm3 folder on this computer* in Files or
+  the Sync dialog and `~/readm3` holds every file in the account, kept in step both ways,
+  like a sync app. A file saved there by any program joins the account; a file the account
+  gets on another device is written there; rename, move and delete in Files do the same in
+  the folder. Deleted files go to the system trash (or `~/readm3/.trash` where there is
+  none), never erased. A file deleted on another device leaves the folder only if it is
+  unchanged there; changed, it is kept and sent back up as a file of its own. Files opened
+  from elsewhere on the computer stay where they are. Off, the folder's files stay put.
+  End to end: `node desktop/test/folder.e2e.mjs` (real Electron, headless; see its header).
 
 From a terminal:
 

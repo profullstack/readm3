@@ -362,3 +362,8 @@ html, body.reader-app { height: 100%; overflow: hidden; }
   .reader-app button.fb-more { opacity: 1; }
 }
 .fb-lock { flex: 0 0 auto; color: var(--success); }
+.fb-folder { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 24px 12px; padding: 8px 14px; border: 1px dashed var(--border); border-radius: 10px; color: var(--muted); font-size: 12px; }
+.fb-folder strong { color: var(--fg); }
+.fb-check-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.fb-check-inline input { accent-color: var(--primary); width: 15px; height: 15px; }
+.fb-folder-note { flex: 1; min-width: 200px; }
