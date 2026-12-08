@@ -18,7 +18,11 @@ export interface StorageAccount {
   /** An admin's account: never charged. */
   exempt?: boolean;
   topups: boolean;
-  blobs: { id: string; size: number; complete: boolean; createdAt: string }[];
+  /** How many copies the c0mpute storage network keeps of each file, when it keeps them. */
+  copiesTarget?: number;
+  /** Of usedBytes, what world-readable copies take (server/public-files.ts). */
+  publicBytes?: number;
+  blobs: { id: string; size: number; complete: boolean; createdAt: string; public?: boolean }[];
 }
 
 const localKey = (id: string) => `blob:${id}`;

@@ -59,6 +59,8 @@ export class Blobs {
   private topups: () => boolean;
   /** Set when stored files are also kept on the c0mpute network (server/replicas.ts). */
   replicas?: Replicas;
+  /** Other bytes an account keeps that count against the same allowance (world-readable copies, server/public-files.ts). */
+  extra?: { used(userId: string): number; totals(): { userId: string; total: number }[]; pinned(userId: string): Set<string> };
   constructor(private store: Store, private billing: Billing, options: BlobOptions) {
     store.db.exec(BLOBS_SCHEMA);
     this.dir = options.dir;
@@ -69,15 +71,29 @@ export class Blobs {
   }
 
   used(userId: string): number {
-    return this.store.get<{ total: number | null }>("SELECT SUM(stored) AS total FROM blobs WHERE userId=?", userId)?.total ?? 0;
+    return (this.store.get<{ total: number | null }>("SELECT SUM(stored) AS total FROM blobs WHERE userId=?", userId)?.total ?? 0) + (this.extra?.used(userId) ?? 0);
+  }
+
+  /**
+   * Refuses a write that takes the account from `used` to `after` bytes past the free
+   * allowance when nothing can pay for it. Shrinking, or staying inside, always passes.
+   */
+  room(userId: string, used: number, after: number) {
+    if (after > this.freeBytes && after > used && !this.billing.exempt(userId) && this.billing.balance(userId) <= 0) {
+      throw new HttpError(402, `Your free ${formatStorage(this.freeBytes)} of storage is used. ${this.topups()
+        ? `Add funds to store more: pay as you go, $${(this.microsPerGibMonth / 1e6).toFixed(2)} per GB a month over ${formatStorage(this.freeBytes)}.`
+        : "Paid storage is not open yet; delete files you no longer need."}`, { usedBytes: used, freeBytes: this.freeBytes });
+    }
   }
 
   account(userId: string) {
     const copies = this.replicas?.copies(userId);
+    const pinned = this.extra?.pinned(userId);
     return {
       // How many copies of each file the c0mpute network holds, when it keeps them.
       ...(copies ? { copiesTarget: 3 } : {}),
       usedBytes: this.used(userId),
+      ...(this.extra ? { publicBytes: this.extra.used(userId) } : {}),
       freeBytes: this.freeBytes,
       maxFileBytes: MAX_BLOB_BYTES,
       microsPerGibMonth: this.microsPerGibMonth,
@@ -85,7 +101,7 @@ export class Blobs {
       exempt: this.billing.exempt(userId),
       topups: this.topups(),
       blobs: this.store.all<BlobRow>("SELECT id,size,chunks,stored,complete,createdAt FROM blobs WHERE userId=? ORDER BY createdAt", userId)
-        .map((row) => ({ ...row, complete: !!row.complete, ...(copies ? { copies: copies.get(row.id) ?? 0 } : {}) })),
+        .map((row) => ({ ...row, complete: !!row.complete, ...(copies ? { copies: copies.get(row.id) ?? 0 } : {}), ...(pinned?.has(row.id) ? { public: true } : {}) })),
     };
   }
 
@@ -107,11 +123,7 @@ export class Blobs {
     const had = this.store.get<{ bytes: number }>("SELECT bytes FROM blob_chunks WHERE userId=? AND blobId=? AND n=?", userId, blobId, n);
     const used = this.used(userId);
     const after = used + body.byteLength - (had?.bytes ?? 0);
-    if (after > this.freeBytes && after > used && !this.billing.exempt(userId) && this.billing.balance(userId) <= 0) {
-      throw new HttpError(402, `Your free ${formatStorage(this.freeBytes)} of storage is used. ${this.topups()
-        ? `Add funds to store more: pay as you go, $${(this.microsPerGibMonth / 1e6).toFixed(2)} per GB a month over ${formatStorage(this.freeBytes)}.`
-        : "Paid storage is not open yet; delete files you no longer need."}`, { usedBytes: used, freeBytes: this.freeBytes });
-    }
+    this.room(userId, used, after);
     mkdirSync(this.path(userId, blobId), { recursive: true });
     const file = this.path(userId, blobId, n);
     writeFileSync(`${file}.part`, body);
@@ -156,6 +168,7 @@ export class Blobs {
 
   remove(userId: string, blobId: string) {
     if (!isBlobId(blobId)) throw new HttpError(400, "Invalid stored file id.");
+    if (this.extra?.pinned(userId).has(blobId)) throw new HttpError(409, "A world-readable link serves this file. Make it private first.");
     this.replicas?.forget(userId, blobId);
     this.store.run("DELETE FROM blob_chunks WHERE userId=? AND blobId=?", userId, blobId);
     this.store.run("DELETE FROM blobs WHERE userId=? AND id=?", userId, blobId);
@@ -172,7 +185,11 @@ export class Blobs {
     for (const row of this.store.all<{ userId: string; id: string }>("SELECT userId,id FROM blobs WHERE complete=0 AND createdAt<?", cutoff)) this.remove(row.userId, row.id);
     const hour = at.toISOString().slice(0, 13);
     let charged = 0;
-    for (const { userId, total } of this.store.all<{ userId: string; total: number }>("SELECT userId, SUM(stored) AS total FROM blobs GROUP BY userId HAVING total > ?", this.freeBytes)) {
+    const totals = new Map<string, number>();
+    for (const row of this.store.all<{ userId: string; total: number }>("SELECT userId, SUM(stored) AS total FROM blobs GROUP BY userId")) totals.set(row.userId, row.total);
+    for (const row of this.extra?.totals() ?? []) totals.set(row.userId, (totals.get(row.userId) ?? 0) + row.total);
+    for (const [userId, total] of totals) {
+      if (total <= this.freeBytes) continue;
       const micros = Math.ceil((total - this.freeBytes) / GiB * this.microsPerGibMonth / HOURS_PER_MONTH);
       if (micros > 0 && !this.billing.exempt(userId) && this.billing.debit(userId, micros, `storage:${userId}:${hour}`, JSON.stringify({ storedBytes: total, freeBytes: this.freeBytes, hour }))) charged++;
     }

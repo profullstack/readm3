@@ -23,6 +23,7 @@
     <div class="header-actions">
       <a href="/admin">Workspaces</a>
       <button id="usage" class="usage" aria-haspopup="dialog" hidden><span class="usage-bar" aria-hidden="true"><span class="usage-fill"></span></span><span class="usage-text"></span></button>
+      <button id="files-browser-toggle" aria-controls="files-browser" aria-pressed="false" title="Your files: upload, organize, make world readable">Files</button>
       <button id="sync-workspace">Sync</button>
       <a class="account-link" href="/account">Account</a>
       <span id="connection" class="connection">Browser workspace</span>
@@ -83,6 +84,7 @@
       <div id="editor" class="source-editor" hidden></div>
       <div class="document-footer"><span id="save-status" role="status">Opening workspace…</span><span id="reading-progress">0%</span></div>
     </section>
+    <section id="files-browser" class="files-browser" aria-label="Files" hidden></section>
   </main>
   <footer class="app-status"><span><kbd>↑↓</kbd> move <kbd>↵</kbd> open <kbd>/</kbd> find <kbd>e</kbd> edit <kbd>esc</kbd> read <kbd>?</kbd> keys</span><span>Same renderer. A new window.</span></footer>
   <div id="notice" role="status" hidden></div>

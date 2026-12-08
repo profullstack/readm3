@@ -10,9 +10,10 @@ import { FLAVORS, isFlavor, type Flavor } from "./flavors.ts";
 import { printDocument, COLOR_MODES, type ColorMode } from "./print.ts";
 import { run, type ViewerOptions } from "./viewer.ts";
 import { isCloudCommand, cloudMain, CLOUD_USAGE } from "./cloud-cli.ts";
+import { STORAGE_USAGE } from "./storage-cli.ts";
 import { isDesktopCommand, desktopMain, installedDesktop, prefersDesktop, DESKTOP_USAGE } from "./desktop-cli.ts";
 
-export const VERSION = "0.35.1";
+export const VERSION = "0.36.0";
 
 /** The help text, exported so a test can hold it to the flags it documents. */
 export const USAGE = `readm3 — a plain text editor for Markdown and code
@@ -63,7 +64,8 @@ Editing
 
 ${DESKTOP_USAGE}
 ${lifecycleUsage("readm3")}
-${CLOUD_USAGE}`;
+${CLOUD_USAGE}
+${STORAGE_USAGE}`;
 
 export interface ParsedArgs extends ViewerOptions {
   help: boolean;
@@ -201,6 +203,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   if (await lifecycle(argv, { name: "readm3", package: "@profullstack/readm3", version: VERSION, installer: "https://readm3.com/install.sh", installerArgs: keepDesktop })) return;
   const { accountCommand } = await import("./sync-cli.ts");
   if (await accountCommand(argv)) return;
+  const { storageCommand } = await import("./storage-cli.ts");
+  if (await storageCommand(argv)) return;
   if (isCloudCommand(argv[0])) { await cloudMain(argv); return; }
   if (isDesktopCommand(argv)) { await desktopMain(argv); return; }
   if (argv[0] === "tui") argv = argv.slice(1);
