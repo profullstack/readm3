@@ -25,5 +25,11 @@ if (origin === "https://readm3.com" || origin === "app://readm3" || (custom && o
     writeFile: (path, data) => ipcRenderer.invoke("write-file", path, data),
     pick: (folder) => ipcRenderer.invoke("pick", folder),
     saveAs: (name) => ipcRenderer.invoke("save-as", name),
+    mirrorStart: () => ipcRenderer.invoke("mirror-start"),
+    mirrorStop: () => ipcRenderer.invoke("mirror-stop"),
+    mirrorWrite: (relative, data, offset, done, replace) => ipcRenderer.invoke("mirror-write", relative, data, offset, done, replace),
+    mirrorMove: (from, relative) => ipcRenderer.invoke("mirror-move", from, relative),
+    mirrorTrash: (path) => ipcRenderer.invoke("mirror-trash", path),
+    mirrorShow: () => ipcRenderer.invoke("mirror-show"),
   });
 }
