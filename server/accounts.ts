@@ -51,6 +51,8 @@ export const VERIFIED_IDENTITY = "(EXISTS (SELECT 1 FROM account_emails ae WHERE
 export class Accounts {
   db: Database;
   cookieName: string;
+  /** Sign-in emails one IP may ask for in an hour. The browser test server raises it: every test signs up from 127.0.0.1. */
+  sendsPerIpHour = 20;
   constructor(path: string | Database, public origin: string, private sendMail: SendMail) {
     this.origin = new URL(origin).origin;
     this.cookieName = this.origin.startsWith("https:") ? "__Host-readm3_session" : "readm3_session";
@@ -118,7 +120,7 @@ export class Accounts {
   }
   private async requestLink(input: unknown, ip: string, requestedNext?: unknown, signup?: Record<string, unknown>) {
     const next = typeof requestedNext === "string" && SAFE_NEXT.test(requestedNext) ? requestedNext : null;
-    this.rate(`send-ip:${ip}`, 20, 3600);
+    this.rate(`send-ip:${ip}`, this.sendsPerIpHour, 3600);
     const email = typeof input === "string" ? input.trim().toLowerCase() : "";
     if (email.length > 254 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(email) || email.split("@")[0].length > 64) {
       throw new AccountError(400, "Enter a valid email address.");

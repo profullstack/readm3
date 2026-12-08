@@ -5,6 +5,8 @@ import { serveSite } from "../server.ts";
 const port = Number(process.env.PORT || 4321);
 const mail: Mail[] = [];
 const accounts = new Accounts(":memory:", `http://127.0.0.1:${port}`, async message => { mail.push(message); });
+// Every browser test signs up from 127.0.0.1; production keeps 20 an hour.
+accounts.sendsPerIpHour = 1000;
 // CoinPay approves every authorization at once, as the same person: authorize, token and userinfo.
 const codes = new Map<string, string>();
 const tokens = new Set<string>();
