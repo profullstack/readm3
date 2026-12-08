@@ -120,6 +120,11 @@ interface DesktopBridge {
   mirrorMove?(from: string, relative: string): Promise<DesktopFile>;
   mirrorTrash?(path: string): Promise<void>;
   mirrorShow?(): Promise<void>;
+  /** Absent before 0.38.0: open in the default app, show in the file manager, open with a chosen app (remembered per file type). With no disk path, `data` is opened as a temporary copy. */
+  openPath?(path: string | undefined, name: string, data?: string | Uint8Array): Promise<{ file: string; copy: boolean }>;
+  showPath?(path: string): Promise<void>;
+  openWithList?(name: string): Promise<{ path: string; name: string }[]>;
+  openWith?(path: string | undefined, name: string, data?: string | Uint8Array, app?: string): Promise<{ file: string; copy: boolean; app: { path: string; name: string } } | null>;
 }
 
 /** A browser handle whose file is no longer there (deleted, moved or renamed). */

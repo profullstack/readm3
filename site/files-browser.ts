@@ -34,6 +34,8 @@ export interface FilesHost {
   /** Whether a path is read from a file on this computer, which keeps its own name. */
   onDisk(path: string): boolean;
   signedIn(): boolean;
+  /** Desktop only: "Open in default app", "Open with Photoshop", "Open with…", "Show in folder" for a file. */
+  elsewhere(path: string): Promise<{ label: string; run: () => void }[]>;
   /** The readm3 folder on this computer (desktop app, signed in), or null where there is none. */
   folder(): { on: boolean; root?: string; set(on: boolean): Promise<void>; show(): void } | null;
   notice(message: string): void;
@@ -289,8 +291,8 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
     const more = h("button", { class: "fb-more", "aria-label": `Actions for ${item.name}`, "aria-haspopup": "menu" }, "⋯");
     el.append(open, own || inherited ? h("span", { class: "fb-public", title: own ? "World readable" : `World readable through ${inherited!.path}` }, "🌐") : "", more);
     open.onclick = () => item.kind === "folder" ? go(item.path) : host.open(item.path);
-    more.onclick = (event) => { event.stopPropagation(); openMenu(item, more); };
-    el.addEventListener("contextmenu", (event) => { event.preventDefault(); openMenu(item, el, event.clientX, event.clientY); });
+    more.onclick = (event) => { event.stopPropagation(); void openMenu(item, more); };
+    el.addEventListener("contextmenu", (event) => { event.preventDefault(); void openMenu(item, el, event.clientX, event.clientY); });
     el.addEventListener("dragstart", (event) => {
       dragPaths = [item.path];
       event.dataTransfer!.effectAllowed = "move";
@@ -357,8 +359,9 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
   function go(path: string) { folder = path; closeMenu(); render(); root.querySelector<HTMLElement>(".fb-body")!.scrollTop = 0; }
 
   function closeMenu() { menu?.remove(); menu = null; }
-  function openMenu(item: Item, anchor: HTMLElement, x?: number, y?: number) {
+  async function openMenu(item: Item, anchor: HTMLElement, x?: number, y?: number) {
     closeMenu();
+    const elsewhere = item.kind === "file" ? await host.elsewhere(item.path).catch(() => []) : [];
     menu = document.createElement("div");
     menu.className = "fb-menu";
     menu.setAttribute("role", "menu");
@@ -371,6 +374,7 @@ export function createFilesBrowser(root: HTMLElement, host: FilesHost) {
       menu!.append(button);
     };
     add(item.kind === "folder" ? "Open folder" : "Open", () => item.kind === "folder" ? go(item.path) : host.open(item.path));
+    for (const entry of elsewhere) add(entry.label, entry.run);
     add(publicSync.linkAt(item.path) ? "World readable… ✓" : "Make world readable…", () => readableDialog(item));
     if (item.kind === "file") add("Download", () => void download(item));
     add("Rename", () => void rename(item));

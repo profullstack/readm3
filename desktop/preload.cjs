@@ -31,5 +31,9 @@ if (origin === "https://readm3.com" || origin === "app://readm3" || (custom && o
     mirrorMove: (from, relative) => ipcRenderer.invoke("mirror-move", from, relative),
     mirrorTrash: (path) => ipcRenderer.invoke("mirror-trash", path),
     mirrorShow: () => ipcRenderer.invoke("mirror-show"),
+    openPath: (path, name, data) => ipcRenderer.invoke("open-path", path, name, data),
+    showPath: (path) => ipcRenderer.invoke("show-path", path),
+    openWithList: (name) => ipcRenderer.invoke("open-with-list", name),
+    openWith: (path, name, data, app) => ipcRenderer.invoke("open-with", path, name, data, app),
   });
 }

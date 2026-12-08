@@ -625,6 +625,76 @@ else {
       if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
       if (mirrorRoot) await shell.openPath(mirrorRoot);
     });
+    // "Open in default app" (Sublime, Preview, VLC…) and "Open with…" (Photoshop, any app the person
+    // picks, remembered per file type): a file this process opened, or a temporary copy of one with
+    // no copy on this computer. Saves made there come back through the folder watch like any editor's.
+    const openWithFile = () => join(app.getPath("userData"), "open-with.json");
+    const readOpenWith = async () => { try { const value = JSON.parse(await readFile(openWithFile(), "utf8")); return value && typeof value === "object" ? value : {}; } catch { return {}; } };
+    const extOf = (path) => { const name = basename(path); const dot = name.lastIndexOf("."); return dot > 0 ? name.slice(dot + 1).toLowerCase() : ""; };
+    const appName = (appPath) => basename(appPath).replace(/\.(app|exe|desktop|AppImage)$/i, "");
+    const target = async (path, name, data) => {
+      if (typeof path === "string" && opened.has(path)) return path;
+      if (data === undefined) throw new Error("readm3 can only open files it opened.");
+      const safe = basename(typeof name === "string" && name ? name : "file").replace(/[\u0000-\u001f<>:"|?*]/g, "_");
+      const folder = join(app.getPath("temp"), "readm3-open", randomBytes(6).toString("hex"));
+      await mkdir(folder, { recursive: true });
+      const copy = join(folder, safe);
+      await writeFile(copy, typeof data === "string" ? data : Buffer.from(data ?? []));
+      return copy;
+    };
+    /** Starts `appPath` on `file`, the way each system starts a chosen app. */
+    const launch = (appPath, file) => new Promise((done, fail) => {
+      const { spawn } = require("node:child_process");
+      let child;
+      if (process.platform === "darwin") child = spawn("open", ["-a", appPath, file], { detached: true, stdio: "ignore" });
+      else if (process.platform === "linux" && appPath.endsWith(".desktop")) child = spawn("gio", ["launch", appPath, file], { detached: true, stdio: "ignore" });
+      else child = spawn(appPath, [file], { detached: true, stdio: "ignore" });
+      child.once("error", fail);
+      child.once("spawn", () => { child.unref(); done(); });
+    });
+    ipcMain.handle("open-path", async (event, path, name, data) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      const file = await target(path, name, data);
+      const problem = await shell.openPath(file);
+      if (problem) throw new Error(problem);
+      return { file, copy: file !== path };
+    });
+    ipcMain.handle("show-path", async (event, path) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      if (typeof path !== "string" || !opened.has(path)) throw new Error("readm3 can only show files it opened.");
+      shell.showItemInFolder(path);
+    });
+    // The apps chosen before for this kind of file, most recent first.
+    ipcMain.handle("open-with-list", async (event, name) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      const list = (await readOpenWith())[extOf(String(name ?? ""))] ?? [];
+      return list.filter((entry) => typeof entry === "string").map((entry) => ({ path: entry, name: appName(entry) }));
+    });
+    // Open with a chosen app; with no app given, the person picks one in the system dialog.
+    ipcMain.handle("open-with", async (event, path, name, data, appPath) => {
+      if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
+      const ext = extOf(String(name ?? path ?? ""));
+      const remembered = await readOpenWith();
+      let chosen = typeof appPath === "string" ? appPath : undefined;
+      if (chosen && !(remembered[ext] ?? []).includes(chosen)) throw new Error("Choose the app again.");
+      if (!chosen) {
+        const defaultPath = process.platform === "darwin" ? "/Applications" : process.platform === "win32" ? (process.env.ProgramFiles || "C:\\Program Files") : "/usr/share/applications";
+        const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+          title: `Open ${basename(String(name ?? path ?? "the file"))} with…`, defaultPath, buttonLabel: "Open with",
+          properties: ["openFile"],
+          filters: process.platform === "win32" ? [{ name: "Applications", extensions: ["exe", "bat", "cmd"] }] : process.platform === "darwin" ? [{ name: "Applications", extensions: ["app"] }] : [],
+        });
+        if (canceled || !filePaths[0]) return null;
+        chosen = filePaths[0];
+      }
+      const file = await target(path, name, data);
+      await launch(chosen, file);
+      if (ext) {
+        remembered[ext] = [chosen, ...(remembered[ext] ?? []).filter((entry) => entry !== chosen)].slice(0, 5);
+        await writeList(openWithFile(), remembered).catch(() => { /* Remembered this session only. */ });
+      }
+      return { file, copy: file !== path, app: { path: chosen, name: appName(chosen) } };
+    });
     ipcMain.handle("write-file", async (event, path, data) => {
       if (!trusted(event.senderFrame?.url ?? "")) throw new Error("Not allowed.");
       if (typeof path !== "string" || !opened.has(path)) throw new Error("readm3 can only save files it opened.");

@@ -461,6 +461,54 @@ function closeAllTabs() { openBlank(); }
 /** Right-click on a tab: reload it from disk, or close it, the others, or all of them. */
 const tabMenu = element("tab-menu");
 function hideTabMenu() { tabMenu.hidden = true; tabMenu.replaceChildren(); }
+/*
+ * Open in another app (desktop): the system's default app, or one the person picks ("Open with…",
+ * Photoshop, Sublime), remembered per file type. A file read from disk opens itself, so a save
+ * there comes back here like any other editor's; a file with no copy on this computer opens as a
+ * temporary copy (with the readm3 folder on, every file has one).
+ */
+const OPEN_COPY_MAX = 512 * 1024 * 1024;
+export interface ElsewhereItem { label: string; run: () => void }
+async function elsewhereSource(path: string): Promise<{ file?: string; name: string; data?: string | Uint8Array }> {
+  if (diskWritePath === path) await flushToDisk();
+  const name = path.split("/").at(-1)!;
+  const entry = diskEntries.get(path);
+  const file = entry && disk.desktopPath(entry.handle);
+  if (file) return { file, name };
+  const doc = workspace.documents.find((candidate) => candidate.path === path);
+  if (!doc) throw new Error(`${name} is not in this workspace.`);
+  if (doc.blob && !doc.source) {
+    if (doc.blob.size > OPEN_COPY_MAX) throw new Error(`${name} is too large to open as a copy. Turn on the readm3 folder in Files and open it from there.`);
+    return { name, data: new Uint8Array(await (await stored.bytes(doc.blob)).arrayBuffer()) };
+  }
+  return { name, data: binaryType(path) ? bytesOf(doc) : doc.source };
+}
+async function openElsewhere(path: string, app?: string) {
+  const bridge = disk.desktop!;
+  try {
+    const source = await elsewhereSource(path);
+    const result = app === undefined ? await bridge.openPath!(source.file, source.name, source.data)
+      : await bridge.openWith!(source.file, source.name, source.data, app === "" ? undefined : app);
+    if (result?.copy) notice(`${source.name} opened as a copy: edits made there stay in that copy. Turn on the readm3 folder (Files) to edit in other apps and keep them in sync.`);
+  } catch (error) { notice(`Could not open ${path.split("/").at(-1)}: ${error instanceof Error ? error.message : "unknown error"}.`); }
+}
+/** "Open in default app", the apps chosen before for this kind of file, "Open with…", "Show in folder". */
+async function elsewhereItems(path: string): Promise<ElsewhereItem[]> {
+  const bridge = disk.desktop;
+  if (!bridge?.openPath || !workspace.documents.some((doc) => doc.path === path)) return [];
+  const name = path.split("/").at(-1)!;
+  let apps: { path: string; name: string }[] = [];
+  try { apps = await bridge.openWithList?.(name) ?? []; } catch { /* None remembered. */ }
+  const entry = diskEntries.get(path);
+  const file = entry && disk.desktopPath(entry.handle);
+  return [
+    { label: "Open in default app", run: () => void openElsewhere(path) },
+    ...apps.map((app) => ({ label: `Open with ${app.name}`, run: () => void openElsewhere(path, app.path) })),
+    ...bridge.openWith ? [{ label: "Open with…", run: () => void openElsewhere(path, "") }] : [],
+    ...file && bridge.showPath ? [{ label: "Show in folder", run: () => void bridge.showPath!(file).catch(() => notice("Could not show the file.")) }] : [],
+  ];
+}
+
 function showTabMenu(path: string, x: number, y: number) {
   const item = (label: string, run: () => void, disabled = false) => {
     const button = document.createElement("button");
@@ -470,14 +518,28 @@ function showTabMenu(path: string, x: number, y: number) {
     button.onclick = () => { hideTabMenu(); run(); };
     return button;
   };
-  tabMenu.replaceChildren(
+  const isTab = tabs.includes(path) || path === workspace.active;
+  const render = (elsewhere: ElsewhereItem[]) => tabMenu.replaceChildren(
+    ...elsewhere.map((entry) => item(entry.label, entry.run)),
+    ...elsewhere.length ? [document.createElement("hr")] : [],
     item("Reload from disk", () => void reloadFromDisk(path)),
-    document.createElement("hr"),
-    item("Close tab", () => closeTab(path), path === blankPath && tabs.length === 1),
-    item("Close all but this tab", () => closeOtherTabs(path), tabs.length < 2),
-    item("Close all tabs", closeAllTabs, path === blankPath && tabs.length === 1),
+    ...isTab ? [
+      document.createElement("hr"),
+      item("Close tab", () => closeTab(path), path === blankPath && tabs.length === 1),
+      item("Close all but this tab", () => closeOtherTabs(path), tabs.length < 2),
+      item("Close all tabs", closeAllTabs, path === blankPath && tabs.length === 1),
+    ] : [],
   );
+  render([]);
   tabMenu.hidden = false;
+  // The remembered apps come from the desktop app; the menu fills in as soon as they are known.
+  void elsewhereItems(path).then((elsewhere) => {
+    if (tabMenu.hidden || !elsewhere.length) return;
+    render(elsewhere);
+    const { width, height } = tabMenu.getBoundingClientRect();
+    tabMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
+    tabMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
+  });
   const { width, height } = tabMenu.getBoundingClientRect();
   tabMenu.style.left = `${Math.max(4, Math.min(x, innerWidth - width - 4))}px`;
   tabMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - height - 4))}px`;
@@ -590,6 +652,7 @@ function fileRow(path: string, name: string, depth: number, directory: boolean, 
   label.className = "row-name";
   label.textContent = name;
   row.append(icon, label);
+  if (!directory) row.addEventListener("contextmenu", (event) => { event.preventDefault(); showTabMenu(path, event.clientX, event.clientY); });
   row.addEventListener("click", () => {
     if (directory) {
       if (collapsed.has(path)) collapsed.delete(path); else collapsed.add(path);
@@ -1318,6 +1381,7 @@ function showFiles(open: boolean, folder?: string) {
     remove: removeDocuments,
     onDisk: (path) => workspace.documents.some((doc) => (doc.path === path || doc.path.startsWith(`${path}/`)) && diskEntries.has(doc.path) && !mirrorFile(doc.path)),
     signedIn: () => signedIn,
+    elsewhere: elsewhereItems,
     folder: () => mirrorAvailable() && signedIn ? { on: mirrorOn(), root: mirrorRoot, set: setMirror, show: () => void disk.desktop?.mirrorShow?.() } : null,
     notice,
     close: () => showFiles(false),
@@ -1517,12 +1581,17 @@ const RELINK_BATCH = 500;
  * Runs when the editor starts, when its window gets focus, and when the desktop app sees
  * an opened folder change.
  */
+/** A reconcile asked for while one runs: it runs once more when that one ends, never dropped. */
+let reconcileAgain: boolean | undefined;
 async function reconcileDisk(rescan = false) {
-  if (!workspace || cloudDocument || pasteDocument || reconciling || importBusy) return;
+  if (reconciling || importBusy) { reconcileAgain = (reconcileAgain ?? false) || rescan; return; }
+  if (!workspace || cloudDocument || pasteDocument) return;
   reconciling = true;
   try {
     const bridge = disk.desktop;
-    if (bridge?.rescan && (rescan || Date.now() - lastRescan > 60_000)) {
+    /** Files that appeared on disk under the opened folders (and every new file in the readm3 folder) join. */
+    const rescanNow = async () => {
+      if (!bridge?.rescan) return;
       lastRescan = Date.now();
       const have = new Set(workspace.documents.map((doc) => doc.path));
       // Only files that appeared since the folder was last listed: never the ones an earlier open left out.
@@ -1536,7 +1605,8 @@ async function reconcileDisk(rescan = false) {
         const added = await importFiles(await disk.fromDesktop(fresh), undefined, true, true);
         if (added) notice(added === 1 ? `${fresh.find((file) => workspace.documents.some((doc) => doc.path === file.relative))?.name ?? "A file"} was added on disk and joined the list.` : `${added.toLocaleString()} files added on disk joined the list.`);
       }
-    }
+    };
+    if (rescan || Date.now() - lastRescan > 60_000) await rescanNow();
     // Lost links first, so a file that is still there is never taken for one that is gone.
     const unlinked = workspace.documents.filter((doc) => !diskEntries.has(doc.path) && cameFromDisk(doc.path)).map((doc) => doc.path);
     let relinked = 0;
@@ -1548,6 +1618,8 @@ async function reconcileDisk(rescan = false) {
     if (relinked) {
       if (current().blob && diskEntries.has(workspace.active)) { previousRender = ""; renderDocument(); }
       void checkDisk(true);
+      // Finding lost files can tell the desktop app which folder they came from: what else is in it now joins in this same pass.
+      await rescanNow();
     }
     const gone: string[] = [];
     if (bridge?.checkFiles) {
@@ -1568,7 +1640,10 @@ async function reconcileDisk(rescan = false) {
     }
     if (gone.length) dropGone(gone);
   } catch { /* The next focus tries again. */ }
-  finally { reconciling = false; }
+  finally {
+    reconciling = false;
+    if (reconcileAgain !== undefined) { const again = reconcileAgain; reconcileAgain = undefined; void reconcileDisk(again); }
+  }
 }
 /** A file from disk could not be read: a browser handle says so itself, the desktop app is asked. */
 let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
