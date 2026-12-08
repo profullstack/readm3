@@ -1,6 +1,8 @@
 import { action, request, type CloudDocument, type CloudUser } from "./cloud.ts";
 import * as stored from "./blobs.ts";
 import { refreshUsage, showUsage } from "./usage.ts";
+import { createFilesBrowser } from "./files-browser.ts";
+import * as publicSync from "./public-sync.ts";
 import { formatStorage, INLINE_MAX_BYTES, MAX_ACCOUNT_FILES, MAX_BLOB_BYTES, MAX_SHARED_BINARY_SOURCE, newBlobRef } from "../src/blob-store.ts";
 import { pasteDialog, publish, sharing, history as versionHistory } from "./sharing.ts";
 import { showSync } from "./sync.ts";
@@ -375,6 +377,9 @@ function changed() {
   saveStatus.textContent = "Saving on this device…";
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => void save(), 300);
+  // A file inside something made world readable is sent again a few seconds later.
+  publicSync.schedule();
+  if (filesBrowser && !filesPane.hidden) filesBrowser.render();
 }
 
 /** The dot on the active file's row, tab and heading when its disk copy is behind. */
@@ -489,6 +494,7 @@ function commands(): PaletteItem[] {
   const withEditor = (run: (ready: SourceEditor) => void) => () => { if (!canEdit()) { notice("This file is read-only here."); return; } setMode(true); void loadEditor().then(run); };
   return [
     ...local ? [
+      command("Files: Browse, upload and share files", () => showFiles(true)),
       command("File: Open folder…", () => void openFromDisk(true)),
       command("File: Open files…", () => void openFromDisk(false)),
       command("File: Open URL…", () => urlDialog.showModal()),
@@ -991,7 +997,7 @@ function addDocuments(incoming: Document[], name?: string, open = true): Documen
  * out unless it stays on disk, so opening a project never copies a media library into
  * the account. One picked or dropped by itself always opens.
  */
-async function importFiles(files: disk.Picked[], name: string | undefined = "Your workspace", folder = false, quiet = false): Promise<number> {
+async function importFiles(files: disk.Picked[], name: string | undefined = "Your workspace", folder = false, quiet = false, stay = false): Promise<number> {
   if (importBusy) return 0;
   importBusy = true;
   let count = 0;
@@ -1053,7 +1059,7 @@ async function importFiles(files: disk.Picked[], name: string | undefined = "You
       bytes += cost;
     }
     if (incoming.length) {
-      const added = addDocuments(incoming, name, !quiet);
+      const added = addDocuments(incoming, name, !quiet && !stay);
       count = added.length;
       added.forEach((doc, i) => { const handle = handles[i]; if (handle) diskEntries.set(doc.path, { handle, saved: disk.fingerprint(doc.source) }); });
       for (const doc of added) if (!binaryType(doc.path) && !doc.blob) void fileHistory.record(doc.path, doc.source, "opened");
@@ -1224,6 +1230,76 @@ function dropGone(paths: Iterable<string>) {
   }
   const removed = drop.size === 1 ? `${[...drop][0]!.split("/").at(-1)} is no longer on disk and left the list.` : drop.size ? `${drop.size.toLocaleString()} files no longer on disk left the list.` : "";
   notice(`${removed}${held ? ` ${held} file(s) gone from disk hold edits typed here, so they stay as notes on this device.` : ""}`.trim());
+}
+
+/** Deleted in the Files browser: gone from the workspace (and so from the account), never from disk. */
+function removeDocuments(paths: string[]) {
+  const drop = new Set(paths.filter((path) => workspace.documents.some((doc) => doc.path === path)));
+  if (!drop.size) return;
+  for (const path of drop) {
+    const doc = workspace.documents.find((candidate) => candidate.path === path)!;
+    diskEntries.delete(path);
+    diskSeen.delete(path);
+    // The text is not lost at once: History on this device keeps the last version.
+    if (doc.blob) void stored.forget(doc.blob);
+    else if (!binaryType(path)) void fileHistory.record(path, doc.source, "deleted");
+    typed(path, false);
+  }
+  void disk.forget(drop);
+  void disk.storeEntries(diskEntries);
+  const wasActive = drop.has(workspace.active);
+  workspace.documents = workspace.documents.filter((doc) => !drop.has(doc.path));
+  tabs = tabs.filter((path) => !drop.has(path));
+  previousRender = "";
+  if (!workspace.documents.length) openBlank();
+  else if (wasActive) openDocument(tabs.at(-1) ?? workspace.documents[0]!.path, false);
+  else { renderFiles(); renderTabs(); }
+  changed();
+}
+
+/** Renamed or moved in the Files browser. Files read from disk keep the disk's name. */
+function moveDocuments(from: string, to: string): string | null {
+  const moving = workspace.documents.filter((doc) => doc.path === from || doc.path.startsWith(`${from}/`));
+  if (!moving.length) return `${from.split("/").at(-1)} is not in this workspace.`;
+  if (moving.some((doc) => diskEntries.has(doc.path))) return "Files read from this computer keep their own names and folders; rename or move them on disk.";
+  const target = (path: string) => to + path.slice(from.length);
+  const others = workspace.documents.filter((doc) => !moving.includes(doc)).map((doc) => doc.path);
+  const taken = new Set(others);
+  const clash = moving.find((doc) => taken.has(target(doc.path)) || others.some((path) => path.startsWith(`${target(doc.path)}/`) || target(doc.path).startsWith(`${path}/`)));
+  if (clash) return `${target(clash.path).split("/").at(-1)} already exists there.`;
+  const renamed = new Map(moving.map((doc) => [doc.path, target(doc.path)]));
+  for (const doc of moving) doc.path = renamed.get(doc.path)!;
+  for (const [before, after] of renamed) if (typedHere.has(before)) { typed(before, false); typed(after, true); }
+  const activeMoved = renamed.has(workspace.active);
+  if (activeMoved) workspace.active = renamed.get(workspace.active)!;
+  tabs = tabs.map((path) => renamed.get(path) ?? path);
+  workspace.documents.sort((a, b) => comparePaths(a.path, b.path));
+  previousRender = "";
+  if (activeMoved) openDocument(workspace.active, false);
+  else { renderFiles(); renderTabs(); }
+  changed();
+  return null;
+}
+
+const filesPane = element("files-browser");
+let filesBrowser: ReturnType<typeof createFilesBrowser> | undefined;
+/** The Files browser over the document pane; the editor comes back with Done, Esc or opening a file. */
+function showFiles(open: boolean, folder?: string) {
+  if (cloudDocument || pasteDocument) return;
+  filesBrowser ??= createFilesBrowser(filesPane, {
+    documents: () => workspace.documents,
+    open: (path) => { showFiles(false); openDocument(path); },
+    add: (files, folder) => importFiles(files.map((picked) => ({ ...picked, path: folder ? `${folder}/${picked.path}` : picked.path })), workspace.name, false, false, true),
+    move: moveDocuments,
+    remove: removeDocuments,
+    onDisk: (path) => workspace.documents.some((doc) => (doc.path === path || doc.path.startsWith(`${path}/`)) && diskEntries.has(doc.path)),
+    signedIn: () => signedIn,
+    notice,
+    close: () => showFiles(false),
+  });
+  document.body.classList.toggle("browsing-files", open);
+  element("files-browser-toggle").setAttribute("aria-pressed", String(open));
+  if (open) filesBrowser.show(folder); else { filesBrowser.hide(); reader.focus(); }
 }
 
 /** Paths the folder rescan already offered this session, so a file the limits refuse is not read again every time. */
@@ -1823,6 +1899,7 @@ async function refreshAccount() {
   try { signedIn = !!(await request<{ user: CloudUser | null }>("me")).user; }
   catch { /* Offline: the last answer stands. */ }
   updateUsage(true);
+  if (workspace && !cloudDocument && !pasteDocument) void publicSync.refresh(() => workspace.documents, signedIn);
 }
 
 /** The header meter: this workspace's files and storage against the plan (site/usage.ts). */
@@ -1834,6 +1911,8 @@ function updateUsage(force = false) {
 
 async function start() {
   loadPreferences();
+  // A paste or a shared document is one file: no Files browser.
+  if (pasteToken || shareToken || shareCode || cloudId) element("files-browser-toggle").hidden = true;
   if (pasteToken) {
     try {
       adoptPaste(await request<PasteView>(`pastes/${pasteToken}`));
@@ -1895,6 +1974,9 @@ async function start() {
   if (params.has("new")) { element("new-file").click(); history.replaceState(null, "", "/viewer"); }
   // readm3.com/talk lands here.
   if (params.has("ask")) { history.replaceState(null, "", "/viewer"); askAi(); }
+  element("files-browser-toggle").onclick = () => showFiles(!document.body.classList.contains("browsing-files"));
+  // readm3.com/files lands here.
+  if (params.has("files")) { history.replaceState(null, "", "/viewer"); showFiles(true); }
   const remote = params.get("url")?.trim();
   if (remote) await openUrlParam(remote);
   receiveLaunches();

@@ -23,6 +23,7 @@ import { applyPass } from "../server/pass.ts";
 import { createOAuth } from "../server/oauth.ts";
 import { createSyncApi } from "../server/sync-api.ts";
 import { Blobs, createBlobApi } from "../server/blobs.ts";
+import { createPublicApi, createPublicPages, PublicFiles } from "../server/public-files.ts";
 import { backupKey, c0mputeNetwork, Replicas } from "../server/replicas.ts";
 import { FileHistory, createFileHistoryApi } from "../server/file-history.ts";
 import { createCrawlGate, type CrawlGate } from "../server/crawl-gate.ts";
@@ -221,6 +222,9 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
     setInterval(round, 60_000).unref();
   }
   const blobApi = createBlobApi(blobs, accounts);
+  const publicFiles = new PublicFiles(store, blobs, accounts.origin);
+  const publicApi = createPublicApi(publicFiles, accounts);
+  const publicPages = createPublicPages(publicFiles);
   const fileHistoryApi = createFileHistoryApi(new FileHistory(store), accounts);
   setInterval(() => { try { blobs.tick(); } catch (error) { console.error("readm3 storage charge:", error instanceof Error ? error.message : error); } }, 3600_000).unref();
   // `readm3 login`: OAuth 2.1 for the CLI (server/oauth.ts).
@@ -296,6 +300,8 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
       if (syncResponse) return syncResponse;
       const blobResponse = await blobApi(request);
       if (blobResponse) return blobResponse;
+      const publicResponse = await publicApi(request) ?? await publicPages(request);
+      if (publicResponse) return publicResponse;
       const fileHistoryResponse = await fileHistoryApi(request);
       if (fileHistoryResponse) return fileHistoryResponse;
       const documentResponse = await api(request, ip);
@@ -308,6 +314,8 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
 
       // readm3.com/talk: Ask AI about your files, which is the editor with the Ask AI dialog open.
       if (url.pathname === "/talk") return new Response(null, { status: 302, headers: { location: "/viewer?ask=1" } });
+      // readm3.com/files: the Files browser (upload, organize, make world readable).
+      if (url.pathname === "/files") return new Response(null, { status: 302, headers: { location: "/viewer?files=1" } });
 
       // Add funds. The built page is only the frame, so its other spellings settle on /checkout.
       if (/^\/checkout(?:\.html|\/index(?:\.html)?)$/.test(url.pathname)) return Response.redirect(`${url.origin}${CHECKOUT_PATH}${url.search}`, 308);

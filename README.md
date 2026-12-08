@@ -872,6 +872,42 @@ for browser checks. The server needs Bun and a persistent `READM3_DB` SQLite pat
 in the container this defaults to `/data/readm3.sqlite`, so mount persistent storage
 at `/data`. Set `READM3_URL` to the public origin for browser origin checks.
 
+## Files, storage and world-readable links
+
+**readm3.com/files** (or **Files** in the editor header, or `Files: Browse` in the
+palette) shows the workspace as folders and files, in the browser, the installed app and
+the desktop app alike. Drag files or whole folders in from the computer, drag items onto a
+folder or a breadcrumb to move them, and use the ⋯ menu (or right-click) to open, rename,
+move, download, delete, or make something world readable. Grid and list views.
+
+- **Storage**: a free account stores **5 GB free** on the c0mpute storage network (three
+  copies per file, `server/replicas.ts`), then pay as you go from the prepaid balance
+  (`READM3_FREE_STORAGE_BYTES`, `READM3_STORAGE_MICROS_PER_GB_MONTH`, default $0.05/GB a
+  month). Signed out, files stay on the device.
+- **Private by default**: everything synced is end-to-end encrypted on the device; the
+  server and the storage network hold bytes they cannot read.
+- **Make world readable**: a checkbox per file or folder. Ticked, the device sends a
+  readable copy (text as text, a small PDF or image as base64, a large stored file as just
+  that file's key) and readm3.com serves it at `readm3.com/f/<id>`: a folder listing with
+  its README rendered, file previews, `?raw` and `?download`, byte ranges for media. A
+  folder link follows the folder: files edited, added or removed under it are sent a few
+  seconds later; a rename keeps the address. Unticking deletes the copy and the key.
+  Readable copies count against the same 5 GB. Raw files are served sandboxed (no script
+  runs on readm3.com) and every public page is `noindex`.
+
+From a terminal:
+
+```sh
+readm3 storage                    # used of 5 GB free, price, balance, copies
+readm3 public add ./site          # make a folder (or file) world readable; prints the link
+readm3 public add ./site          # again: updates the same link, unchanged big files stay put
+readm3 public                     # list world-readable links
+readm3 public rm <id|url|name>    # private again
+```
+
+API (session cookie or bearer token): `GET/POST /api/v1/public`,
+`GET/PATCH/DELETE /api/v1/public/<id>` (`server/public-files.ts`).
+
 ## License
 
 MIT.

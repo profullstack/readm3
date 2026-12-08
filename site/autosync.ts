@@ -226,7 +226,8 @@ async function collect(workspace: SyncedWorkspace, account: blobs.StorageAccount
   const used = new Set(workspace.documents.flatMap((doc) => doc.blob ? [doc.blob.id] : []));
   const cutoff = Date.now() - GC_GRACE_MS;
   for (const blob of account.blobs) {
-    if (used.has(blob.id) || Date.parse(blob.createdAt) > cutoff) continue;
+    // A file a world-readable link serves stays until the link lets go of it (server/public-files.ts).
+    if (used.has(blob.id) || blob.public || Date.parse(blob.createdAt) > cutoff) continue;
     try { await blobs.remove(blob.id); } catch { /* The next save tries again. */ }
   }
 }

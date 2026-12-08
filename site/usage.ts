@@ -87,7 +87,7 @@ export function showUsage() {
   }
   const note = document.createElement("p");
   note.textContent = last.signedIn
-    ? "Files over 4 MB are stored end-to-end encrypted on your account. Storage over the free allowance is charged hourly from your balance; with no balance, new uploads past it wait, and nothing stored is deleted."
+    ? "Your files are end-to-end encrypted on this device and stored on the c0mpute storage network: nobody else can read them unless you make a file or folder world readable (Files, ⋯ menu). 5 GB is free; storage over it, readable copies included, is charged hourly from your balance. With no balance, new uploads past it wait, and nothing stored is deleted."
     : "A free account raises the limits to 1,000,000 files of up to 5 GB each, with 5 GB of encrypted storage that syncs to every device.";
   const actions = document.createElement("p");
   if (last.signedIn) {
