@@ -903,6 +903,13 @@ move, download, delete, or make something world readable. Grid and list views.
   unchanged there; changed, it is kept and sent back up as a file of its own. Files opened
   from elsewhere on the computer stay where they are. Off, the folder's files stay put.
   End to end: `node desktop/test/folder.e2e.mjs` (real Electron, headless; see its header).
+- **Open in another app (desktop)**: right-click a tab, a file in the sidebar, or ⋯ in
+  Files for **Open in default app**, **Open with…** (pick any app: Photoshop, Sublime,
+  VLC), **Open with <app>** for the apps picked before for that file type (last five,
+  `open-with.json` in the app's data folder), and **Show in folder**. A file from disk
+  opens itself, so a save in the other app comes back to readm3; a file with no copy on
+  the computer opens as a temporary copy (the readm3 folder gives every file a copy).
+  End to end: `node desktop/test/open-with.e2e.mjs`.
 
 From a terminal:
 
