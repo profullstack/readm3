@@ -1581,12 +1581,17 @@ const RELINK_BATCH = 500;
  * Runs when the editor starts, when its window gets focus, and when the desktop app sees
  * an opened folder change.
  */
+/** A reconcile asked for while one runs: it runs once more when that one ends, never dropped. */
+let reconcileAgain: boolean | undefined;
 async function reconcileDisk(rescan = false) {
-  if (!workspace || cloudDocument || pasteDocument || reconciling || importBusy) return;
+  if (reconciling || importBusy) { reconcileAgain = (reconcileAgain ?? false) || rescan; return; }
+  if (!workspace || cloudDocument || pasteDocument) return;
   reconciling = true;
   try {
     const bridge = disk.desktop;
-    if (bridge?.rescan && (rescan || Date.now() - lastRescan > 60_000)) {
+    /** Files that appeared on disk under the opened folders (and every new file in the readm3 folder) join. */
+    const rescanNow = async () => {
+      if (!bridge?.rescan) return;
       lastRescan = Date.now();
       const have = new Set(workspace.documents.map((doc) => doc.path));
       // Only files that appeared since the folder was last listed: never the ones an earlier open left out.
@@ -1600,7 +1605,8 @@ async function reconcileDisk(rescan = false) {
         const added = await importFiles(await disk.fromDesktop(fresh), undefined, true, true);
         if (added) notice(added === 1 ? `${fresh.find((file) => workspace.documents.some((doc) => doc.path === file.relative))?.name ?? "A file"} was added on disk and joined the list.` : `${added.toLocaleString()} files added on disk joined the list.`);
       }
-    }
+    };
+    if (rescan || Date.now() - lastRescan > 60_000) await rescanNow();
     // Lost links first, so a file that is still there is never taken for one that is gone.
     const unlinked = workspace.documents.filter((doc) => !diskEntries.has(doc.path) && cameFromDisk(doc.path)).map((doc) => doc.path);
     let relinked = 0;
@@ -1612,6 +1618,8 @@ async function reconcileDisk(rescan = false) {
     if (relinked) {
       if (current().blob && diskEntries.has(workspace.active)) { previousRender = ""; renderDocument(); }
       void checkDisk(true);
+      // Finding lost files can tell the desktop app which folder they came from: what else is in it now joins in this same pass.
+      await rescanNow();
     }
     const gone: string[] = [];
     if (bridge?.checkFiles) {
@@ -1632,7 +1640,10 @@ async function reconcileDisk(rescan = false) {
     }
     if (gone.length) dropGone(gone);
   } catch { /* The next focus tries again. */ }
-  finally { reconciling = false; }
+  finally {
+    reconciling = false;
+    if (reconcileAgain !== undefined) { const again = reconcileAgain; reconcileAgain = undefined; void reconcileDisk(again); }
+  }
 }
 /** A file from disk could not be read: a browser handle says so itself, the desktop app is asked. */
 let reconcileTimer: ReturnType<typeof setTimeout> | undefined;
