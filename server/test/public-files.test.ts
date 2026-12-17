@@ -70,6 +70,35 @@ test("nothing is readable until the owner makes it so, and unticking removes it"
   expect(f.files.inlineBytes(f.alice.user.id)).toBe(0);
 });
 
+test("a code file is highlighted, and Pretty shows it formatted without touching what is downloaded", async () => {
+  const f = await fixture();
+  const link = await (await f.api("", f.alice.token, "POST", { path: "app", kind: "folder" })).json();
+  const manifest = '{"name":"App","note":"</pre><script>alert(1)</script>","icons":[{"src":"a.png"},\n{"src":"b.png"}],\n"big":12345678901234567890}';
+  await f.api(`/${link.id}`, f.alice.token, "PATCH", { upsert: [
+    { rel: "manifest.webmanifest", digest: "a", text: manifest },
+    { rel: "broken.json", digest: "b", text: '{"a": }' },
+    { rel: "run.py", digest: "c", text: "print('hi')" },
+  ] });
+  const shown = await (await f.page(`/f/${link.id}/manifest.webmanifest`)).text();
+  // Styled as JSON, and the file's own text can never close the block or run.
+  expect(shown).toContain('<pre class="doc pf-code">');
+  expect(shown).toContain('<span class="hljs-attr">&quot;name&quot;</span>');
+  expect(shown).not.toContain("<script>alert(1)</script>");
+  expect(shown).toContain(`href="/f/${link.id}/manifest.webmanifest?pretty"`);
+  const formatted = await (await f.page(`/f/${link.id}/manifest.webmanifest?pretty`)).text();
+  expect(formatted).toContain('\n  <span class="hljs-attr">&quot;name&quot;</span>');
+  expect(formatted).toContain("12345678901234567890");
+  expect(formatted).toContain(">Original</a>");
+  expect(formatted).not.toContain("<script>alert(1)</script>");
+  // Raw and download stay byte for byte.
+  expect(await (await f.page(`/f/${link.id}/manifest.webmanifest?raw`)).text()).toBe(manifest);
+  // A file that does not parse says so and is shown as it is; a language with no formatter has no button.
+  const broken = await (await f.page(`/f/${link.id}/broken.json?pretty`)).text();
+  expect(broken).toContain("Could not format this file");
+  expect(broken).toContain("pf-code");
+  expect(await (await f.page(`/f/${link.id}/run.py`)).text()).not.toContain("?pretty");
+});
+
 test("a folder lists its files and subfolders, renders its README, and refuses paths outside it", async () => {
   const f = await fixture();
   const link = await (await f.api("", f.alice.token, "POST", { path: "site", kind: "folder" })).json();

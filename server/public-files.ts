@@ -26,7 +26,8 @@ import { HttpError, id as newId, now, type Store } from "./store.ts";
 import type { Accounts } from "./accounts.ts";
 import type { Blobs } from "./blobs.ts";
 import { blobRefProblem, CHUNK_BYTES, chunkCount, decryptChunk, formatStorage, INLINE_MAX_BYTES, type BlobRef } from "../src/blob-store.ts";
-import { binaryType, MARKDOWN, languageForName } from "../src/code.ts";
+import { binaryType, MARKDOWN, formatForReading, highlightLines, languageForName } from "../src/code.ts";
+import { canPretty, pretty } from "../src/pretty.ts";
 import { renderMarkdown } from "../src/markdown.ts";
 import { escape, toHtml } from "../site/html.ts";
 
@@ -320,6 +321,14 @@ body.public { margin: 0; min-height: 100vh; background: radial-gradient(1200px 6
 .pf-btn.primary { background: var(--page-accent); color: #04121a; border-color: transparent; font-weight: 600; }
 .pf-preview { margin-top: 18px; }
 .pf-preview pre.doc { margin: 0; padding: 22px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
+.pf-code { tab-size: 2; }
+.pf-code .hljs-comment, .pf-code .hljs-quote { color: #8b98a8; font-style: italic; }
+.pf-code .hljs-keyword, .pf-code .hljs-selector-tag, .pf-code .hljs-doctag, .pf-code .hljs-meta { color: #7cc7ff; }
+.pf-code .hljs-string, .pf-code .hljs-addition, .pf-code .hljs-regexp { color: #a3edba; }
+.pf-code .hljs-number, .pf-code .hljs-literal, .pf-code .hljs-symbol, .pf-code .hljs-attr, .pf-code .hljs-attribute, .pf-code .hljs-variable, .pf-code .hljs-bullet { color: #f5c97a; }
+.pf-code .hljs-title, .pf-code .hljs-section, .pf-code .hljs-name, .pf-code .hljs-selector-id, .pf-code .hljs-selector-class { color: #d7b7ff; }
+.pf-code .hljs-built_in, .pf-code .hljs-type, .pf-code .hljs-tag, .pf-code .hljs-punctuation { color: #c5d0dc; }
+.pf-code .hljs-deletion { color: #ff9a9a; }
 .pf-preview img, .pf-preview video { display: block; max-width: 100%; margin: 0 auto; border-radius: 10px; }
 .pf-preview audio { width: 100%; }
 .pf-preview iframe { width: 100%; height: 80vh; border: 0; border-radius: 10px; background: #fff; }
@@ -381,7 +390,9 @@ function crumbs(link: LinkRow, rel: string) {
 function renderText(name: string, text: string) {
   const language = languageForName(name);
   if (!binaryType(name) && (!language || language.id === MARKDOWN)) return `<div class="window" data-theme="dark"><pre class="doc">${toHtml(renderMarkdown(text, 96))}</pre></div>`;
-  return `<div class="window" data-theme="dark"><pre class="doc">${escape(text)}</pre></div>`;
+  // Code: highlighted the way the viewer shows it. highlight.js escapes the text it marks up.
+  const shown = formatForReading(language!.id, text).text;
+  return `<div class="window" data-theme="dark"><pre class="doc pf-code">${highlightLines(shown, language!.id).join("\n")}</pre></div>`;
 }
 
 async function entryText(files: PublicFiles, link: LinkRow, entry: EntryRow, limit = PREVIEW_BYTES): Promise<string> {
@@ -392,26 +403,37 @@ async function entryText(files: PublicFiles, link: LinkRow, entry: EntryRow, lim
   return new TextDecoder().decode(Buffer.concat(parts));
 }
 
-async function filePage(files: PublicFiles, link: LinkRow, rel: string, entry: EntryRow) {
+async function filePage(files: PublicFiles, link: LinkRow, rel: string, entry: EntryRow, wantsPretty = false) {
   const name = rel ? nameOf(rel) : nameOf(link.path);
   const href = hrefOf(link.id, rel);
   const type = binaryType(name);
   const media = inlineType(name);
   let preview = "";
+  let prettyLink = "";
+  let prettyNote = "";
+  let prettyShown = false;
   if (media?.kind === "image") preview = `<img src="${href}?raw" alt="${escape(name)}">`;
   else if (media?.kind === "video") preview = `<video controls preload="metadata" src="${href}?raw"></video>`;
   else if (media?.kind === "audio") preview = `<audio controls preload="metadata" src="${href}?raw"></audio>`;
   else if (media?.kind === "pdf") preview = `<iframe src="${href}?raw" title="${escape(name)}"></iframe>`;
   else if (!type) {
     try {
-      const text = await entryText(files, link, entry);
-      preview = renderText(name, text) + (entry.size > PREVIEW_BYTES ? `<p class="pf-note">Showing the first ${formatStorage(PREVIEW_BYTES)} of ${formatStorage(entry.size)}. Download for the rest.</p>` : "");
+      let text = await entryText(files, link, entry);
+      // ?pretty: the file formatted, when its whole text is here and it parses. Never the download.
+      const language = languageForName(name);
+      const formattable = !!language && language.id !== MARKDOWN && canPretty(language.id, name) && entry.size <= PREVIEW_BYTES;
+      if (formattable && wantsPretty) {
+        try { text = await pretty(text, language!.id, name); prettyShown = true; }
+        catch (error) { prettyNote = `<p class="pf-note">${escape(error instanceof Error ? error.message : "Could not format this file.")}</p>`; }
+      }
+      if (formattable) prettyLink = prettyShown ? `<a class="pf-btn" href="${href}" aria-pressed="true">Original</a>` : `<a class="pf-btn" href="${href}?pretty" rel="nofollow">Pretty</a>`;
+      preview = prettyNote + renderText(name, text) + (entry.size > PREVIEW_BYTES ? `<p class="pf-note">Showing the first ${formatStorage(PREVIEW_BYTES)} of ${formatStorage(entry.size)}. Download for the rest.</p>` : "");
     } catch (error) {
       preview = `<p class="pf-note">${escape(error instanceof HttpError ? error.message : "This file cannot be previewed right now.")}</p>`;
     }
   } else preview = `<p class="pf-note">${escape(type.label)} files are not previewed here. Download it to open it.</p>`;
   return htmlResponse(page(name, `${crumbs(link, rel)}<h1>${escape(name)}</h1>
-<div class="pf-actions"><a class="pf-btn primary" href="${href}?download">Download · ${formatStorage(entry.size)}</a>${type && !media ? "" : `<a class="pf-btn" href="${href}?raw">Raw</a>`}</div>
+<div class="pf-actions"><a class="pf-btn primary" href="${href}?download">Download · ${formatStorage(entry.size)}</a>${type && !media ? "" : `<a class="pf-btn" href="${href}?raw">Raw</a>`}${prettyLink}</div>
 <div class="pf-preview">${preview}</div>`));
 }
 
@@ -501,7 +523,7 @@ export function createPublicPages(files: PublicFiles) {
       const entry = files.entry(link.id, rel);
       if (entry) {
         const name = rel ? nameOf(rel) : nameOf(link.path);
-        return raw || download ? await rawResponse(files, link, name, entry, request, download) : await filePage(files, link, rel, entry);
+        return raw || download ? await rawResponse(files, link, name, entry, request, download) : await filePage(files, link, rel, entry, url.searchParams.has("pretty"));
       }
       if (link.kind !== "folder" || raw || download) return notFound();
       const folder = folderPage(files, link, rel);

@@ -1060,3 +1060,34 @@ test("in the desktop app, a folder listed for the first time adds nothing an ear
   await expect(page.locator('#file-list button[title="d/later.md"]')).toBeVisible();
   await expect(page.locator('#file-list button[title="d/left-out.md"]')).toHaveCount(0);
 });
+
+test("Pretty formats a code file: shown formatted when reading, written into the file when editing", async ({ page }) => {
+  await page.goto("/viewer");
+  // Three lines, so it is not the minified JSON the reader already expands by itself.
+  const source = '{"name":"App","icons":[{"src":"a.png"}],\n"big":12345678901234567890\n}';
+  await page.locator("#files-input").setInputFiles({ name: "manifest.webmanifest", mimeType: "application/manifest+json", buffer: Buffer.from(source) });
+  await expect(page.locator("#document-name")).toHaveText("manifest.webmanifest");
+  // A web app manifest is JSON. The editor colours it (it used to show it plain: CodeMirror
+  // does not list the extension), and so does the reader.
+  await expect(page.locator("#editor .cm-content .tok-propertyName").first()).toHaveText('"name"');
+  await page.locator("#read-mode").click();
+  await expect(page.locator("#code-content .hljs-attr").first()).toHaveText('"name"');
+  const pretty = page.locator("#pretty");
+  await expect(pretty).toBeVisible();
+  await pretty.click();
+  await expect(pretty).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#code-content .code-text").nth(1)).toHaveText('  "name": "App",');
+  await expect(page.locator("#code-content")).toContainText("12345678901234567890");
+  // Reading leaves the file alone; pressing again shows it as it is.
+  await pretty.click();
+  await expect(pretty).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#code-content .code-text").first()).toHaveText('{"name":"App","icons":[{"src":"a.png"}],');
+  // Editing: the text itself is replaced.
+  await page.locator("#edit-mode").click();
+  await pretty.click();
+  await expect.poll(() => editorText(page)).toContain('  "name": "App",');
+  // A language with no formatter has no button.
+  await page.locator("#files-input").setInputFiles({ name: "run.py", mimeType: "text/x-python", buffer: Buffer.from("print('hi')\n") });
+  await expect(page.locator("#document-name")).toHaveText("run.py");
+  await expect(pretty).toBeHidden();
+});

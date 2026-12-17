@@ -335,7 +335,11 @@ else (JSON, JavaScript, TypeScript, Python, shell, YAML, HTML, CSS, SQL, Go, Rus
 Java, C, Dockerfiles, diffs and some thirty languages in all) is shown with syntax
 colors in the reader's theme, line numbers, and folding: click the arrow beside a
 line, or Fold all, to collapse a block to `{ ⋯ 12 lines }`. Minified JSON is shown
-pretty-printed. Every paste page has Copy, Raw and Download; Raw is
+pretty-printed. **Pretty** formats a JSON, JavaScript, TypeScript, CSS, SCSS, HTML,
+Vue, YAML or GraphQL file: while reading it shows the file formatted and leaves it as
+it is, while editing it rewrites the text (undo takes it back), and on a
+world-readable page it is `?pretty`. A file that does not parse is left untouched.
+Every paste page has Copy, Raw and Download; Raw is
 `/p/<token>/raw`, always served as plain text, and `?download=1` sends the file with
 its own type. The language comes from the file name's extension when there is one and
 from the content otherwise, so a piped `kubectl` dump is YAML and a piped `{...}` is

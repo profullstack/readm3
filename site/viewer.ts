@@ -12,6 +12,7 @@ import type { Flavor } from "../src/flavors.ts";
 import { syncablePath, type ReaderSettings } from "../src/sync-schema.ts";
 import { toHtml } from "./html.ts";
 import { renderCode, type CodeView } from "./code-view.ts";
+import { canPretty, pretty } from "../src/pretty.ts";
 import { renderTable } from "./table-view.ts";
 import { TABLE_LANGUAGE } from "../src/csv.ts";
 import type { SourceEditor } from "./code-editor.ts";
@@ -164,6 +165,7 @@ function applyKind() {
   element("flavor-label").hidden = current.kind !== "markdown";
   element("spoilers").hidden = current.kind !== "markdown";
   element("code-tools").hidden = current.kind !== "code" || isTable();
+  element("pretty").hidden = current.kind !== "code" || !canPretty(current.language.id, workspace.active);
   element("copy").hidden = current.kind === "binary" || isLarge();
   // Any file can be summarized but text too large to open here (a large PDF or image still can).
   // Audio and video have nothing to read.
@@ -592,6 +594,7 @@ function commands(): PaletteItem[] {
     command("View: Toggle sidebar", () => document.body.classList.toggle("sidebar-hidden")),
     command("View: Toggle word wrap", () => element("wrap").click()),
     command("Edit: Find and replace", withEditor((ready) => ready.find()), "Ctrl+F"),
+    command("Edit: Pretty (format this file)", () => element("pretty").click()),
     command("Edit: Fold all", () => element("fold-all").click()),
     command("Edit: Unfold all", () => element("unfold-all").click()),
     ...[...theme.options].map((option) => command(`Theme: ${option.text}`, () => { theme.value = option.value; theme.dispatchEvent(new Event("change")); })),
@@ -900,6 +903,7 @@ function renderDocument() {
       codeContent.hidden = false;
       codeContent.classList.remove("table-view");
       codeView = renderCode(codeContent, current().source, active.language.id);
+      element("pretty").setAttribute("aria-pressed", "false");
       previousRender = key;
       if (codeView.formatted) notice("Minified JSON shown formatted. Download gives the file exactly as it is.");
     }
@@ -1887,6 +1891,34 @@ function bindEvents() {
     const text = codeView?.text ?? current().source;
     try { await navigator.clipboard.writeText(text); notice(`Copied ${current().path} to the clipboard.`); }
     catch { notice("The browser refused clipboard access. Select the text and copy it, or use Download."); }
+  };
+  // Pretty. Reading: the file is shown formatted and left as it is (press again for the
+  // original). Editing: the text is replaced, as one change that undo takes back.
+  element("pretty").onclick = async () => {
+    const button = element("pretty") as HTMLButtonElement;
+    const active = kind();
+    if (active.kind !== "code") return;
+    if (!editing && button.getAttribute("aria-pressed") === "true") { previousRender = ""; renderDocument(); return; }
+    const path = workspace.active;
+    const source = editing && sourceEditor ? sourceEditor.text() : current().source;
+    button.disabled = true;
+    try {
+      const formatted = await pretty(source, active.language.id, path);
+      if (workspace.active !== path) return;
+      if (formatted === source) { notice("This file is already formatted."); return; }
+      if (editing && sourceEditor) {
+        sourceEditor.view.dispatch({ changes: { from: 0, to: sourceEditor.view.state.doc.length, insert: formatted } });
+        notice("Formatted. Undo (Ctrl or ⌘ Z) brings the old text back.");
+      } else {
+        codeView = renderCode(codeContent, formatted, active.language.id);
+        button.setAttribute("aria-pressed", "true");
+        notice("Shown formatted. The file itself is unchanged: press Pretty in Edit to keep it this way.");
+      }
+    } catch (error) {
+      notice(error instanceof Error ? error.message : "Could not format this file.");
+    } finally {
+      button.disabled = false;
+    }
   };
   element("fold-all").onclick = () => editing ? sourceEditor?.foldAll() : codeView?.foldAll();
   element("unfold-all").onclick = () => editing ? sourceEditor?.unfoldAll() : codeView?.unfoldAll();
