@@ -478,6 +478,18 @@ export function createApi(
           "A paste is created with POST, and read or deleted by its link.",
         );
       }
+      // A document's own address is a link too: signed out, it opens when its owner left
+      // link access on (the default), read-only and without its history.
+      const linked = !user && request.method === "GET" ? path.match(/^documents\/([\w-]+)$/) : null;
+      if (linked) {
+        limit(`document-link:${ip}`, 120);
+        try { return json(store.view(null, linked[1]!, undefined, undefined, true)); }
+        catch (error) {
+          if (error instanceof HttpError && error.status === 404)
+            throw new HttpError(401, "Sign in to open this document. It is shared with specific people, or its link is wrong.");
+          throw error;
+        }
+      }
       if (!user)
         throw new HttpError(401, "Sign in or provide a personal API token.");
       limit(`user:${user.id}`, 300);

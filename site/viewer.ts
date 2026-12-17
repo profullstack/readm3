@@ -1,4 +1,4 @@
-import { action, request, type CloudDocument, type CloudUser } from "./cloud.ts";
+import { action, ApiError, request, signInHref, type CloudDocument, type CloudUser } from "./cloud.ts";
 import * as stored from "./blobs.ts";
 import { refreshUsage, showUsage } from "./usage.ts";
 import { createFilesBrowser } from "./files-browser.ts";
@@ -2221,7 +2221,19 @@ async function start() {
       return;
     } catch (error) {
       element("document-name").textContent = "Document unavailable";
-      content.textContent = `${error instanceof Error ? error.message : "Could not open this document."}\n\nSign in from Workspaces if this file is private. Shared documents need an internet connection.`;
+      // Signed out and the document is not open to its link: sign in, and come back to this address.
+      const status = error instanceof ApiError ? error.status : 0;
+      const signedOut = !!cloudId && status === 401;
+      content.textContent = signedOut ? "This document is shared with specific people. Sign in with the email it was shared with to open it.\n\n"
+        : status === 404 && cloudId ? "This document is not shared with the account you are signed in to, or its link is wrong. Ask its owner to share it with you."
+        : `${error instanceof Error ? error.message : "Could not open this document."}\n\nShared documents need an internet connection.`;
+      if (signedOut) {
+        const link = document.createElement("a");
+        link.id = "document-sign-in";
+        link.href = signInHref();
+        link.textContent = "Sign in to open this document";
+        content.append(link);
+      }
       saveStatus.textContent = "No document loaded";
       element("file-pane").hidden = true;
       document.querySelectorAll<HTMLButtonElement>(".document-actions button").forEach(button => button.disabled = true);

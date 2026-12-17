@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { binaryType } from "../src/code.ts";
+import { scanSensitive } from "../src/sensitive.ts";
 import { MAX_SHARED_BINARY_SOURCE } from "../src/blob-store.ts";
 import {
   IDENTITY_SCHEMA,
@@ -30,7 +31,15 @@ export type Doc = {
   currentVersion: string;
   createdAt: string;
   updatedAt: string;
+  /** "view": whoever has the document's address can read it. "none": only the people it is shared with. */
+  linkAccess: string;
 };
+export const LINK_ACCESS = ["none", "view"] as const;
+function linkAccessOf(value: unknown): string {
+  if (!LINK_ACCESS.includes(value as never))
+    throw new HttpError(400, "linkAccess must be view (anyone with the link can read) or none.");
+  return value as string;
+}
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -111,6 +120,11 @@ export class Store {
     // A paste kept as a file on disk (server/pastes.ts) rather than in `source`.
     if (!pasteColumns.some((column) => column.name === "file"))
       this.db.exec("ALTER TABLE pastes ADD COLUMN file INTEGER NOT NULL DEFAULT 0");
+    // A document's own address (/viewer?doc=<id>) is a link: a new document can be read by
+    // whoever has it, unless its owner says otherwise. Documents from before this stay as they were.
+    const documentColumns = this.db.query("PRAGMA table_info(documents)").all() as { name: string }[];
+    if (!documentColumns.some((column) => column.name === "linkAccess"))
+      this.db.exec("ALTER TABLE documents ADD COLUMN linkAccess TEXT NOT NULL DEFAULT 'none'");
     const shareColumns = this.db.query("PRAGMA table_info(shares)").all() as { name: string }[];
     if (!shareColumns.some((column) => column.name === "code"))
       this.db.exec("ALTER TABLE shares ADD COLUMN code TEXT");
@@ -254,6 +268,8 @@ export class Store {
     user: User | null,
     doc: Doc,
     shareToken?: string,
+    /** Reading the document by its own address: its link access counts. Never for history or writes. */
+    byLink = false,
   ): "owner" | "edit" | "view" | null {
     if (user && user.id === doc.ownerId) return "owner";
     let role: "edit" | "view" | null = null;
@@ -287,6 +303,7 @@ export class Store {
       );
       if (link && role !== "edit") role = link.versionId ? "view" : link.role;
     }
+    if (!role && byLink && doc.linkAccess === "view") role = "view";
     return role;
   }
   document(
@@ -294,10 +311,11 @@ export class Store {
     documentId: string,
     needed: "view" | "edit" | "owner" = "view",
     shareToken?: string,
+    byLink = false,
   ): Doc {
     const doc = this.get<Doc>("SELECT * FROM documents WHERE id=?", documentId);
     if (!doc) throw new HttpError(404, "Document not found.");
-    const role = this.access(user, doc, shareToken);
+    const role = this.access(user, doc, shareToken, byLink);
     if (!role) throw new HttpError(404, "Document not found.");
     if (needed === "owner" && role !== "owner")
       throw new HttpError(
@@ -313,15 +331,16 @@ export class Store {
     documentId: string,
     versionId?: string,
     shareToken?: string,
+    byLink = false,
   ) {
-    const doc = this.document(user, documentId, "view", shareToken);
+    const doc = this.document(user, documentId, "view", shareToken, byLink);
     const version = this.get<Record<string, unknown>>(
       "SELECT v.*,COALESCE(u.displayName,'Link editor') AS author FROM versions v LEFT JOIN users u ON u.id=v.authorId WHERE v.documentId=? AND v.id=?",
       doc.id,
       versionId || doc.currentVersion,
     );
     if (!version) throw new HttpError(404, "Version not found.");
-    const role = this.access(user, doc, shareToken);
+    const role = this.access(user, doc, shareToken, byLink);
     return {
       ...doc,
       ...(versionId ? { title: version.title as string } : {}),
@@ -378,6 +397,11 @@ export class Store {
     const access = args.access ?? "private";
     if (!["private", "view", "edit"].includes(String(access)))
       throw new HttpError(400, "Access must be private, view, or edit.");
+    // Whoever has a new document's address can read it. One that looks like it holds a key or
+    // password starts restricted instead, unless the caller chose (the dialogs and the CLI ask first).
+    const linkAccess = args.linkAccess === undefined
+      ? !binaryType(title) && scanSensitive(markdown).level === "secret" ? "none" : "view"
+      : linkAccessOf(args.linkAccess);
     const teamId = args.teamId ? text(args.teamId, "teamId") : null;
     this.validateTeam(user, orgId, teamId);
     if (
@@ -401,7 +425,7 @@ export class Store {
     const stamp = now();
     this.db.transaction(() => {
       this.run(
-        "INSERT INTO documents VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO documents (id,ownerId,orgId,teamId,access,title,currentVersion,createdAt,updatedAt,linkAccess) VALUES (?,?,?,?,?,?,?,?,?,?)",
         documentId,
         user.id,
         orgId,
@@ -411,6 +435,7 @@ export class Store {
         versionId,
         stamp,
         stamp,
+        linkAccess,
       );
       this.run(
         "INSERT INTO versions VALUES (?,?,?,?,?,?,?,?)",
@@ -439,6 +464,7 @@ export class Store {
         !managing &&
         (args.teamId !== undefined ||
           args.access !== undefined ||
+          args.linkAccess !== undefined ||
           args.ownerId !== undefined)
       )
         throw new HttpError(
@@ -475,6 +501,7 @@ export class Store {
       const access = args.access ?? doc.access;
       if (!["private", "view", "edit"].includes(String(access)))
         throw new HttpError(400, "Access must be private, view, or edit.");
+      const linkAccess = args.linkAccess === undefined ? doc.linkAccess : linkAccessOf(args.linkAccess);
       const bytes = this.get<{ total: number }>(
         "SELECT COALESCE(SUM(length(CAST(v.source AS BLOB))),0) AS total FROM versions v JOIN documents d ON d.id=v.documentId WHERE d.ownerId=?",
         doc.ownerId,
@@ -498,10 +525,11 @@ export class Store {
         stamp,
       );
       this.run(
-        "UPDATE documents SET title=?,teamId=?,access=?,currentVersion=?,updatedAt=? WHERE id=?",
+        "UPDATE documents SET title=?,teamId=?,access=?,linkAccess=?,currentVersion=?,updatedAt=? WHERE id=?",
         title,
         teamId,
         String(access),
+        linkAccess,
         versionId,
         stamp,
         doc.id,

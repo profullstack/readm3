@@ -283,7 +283,10 @@ bun run build
 ## Shared documents, organizations, and teams
 
 Read and edit online at https://readm3.com/viewer, and manage your account at
-https://readm3.com/admin. Create private Markdown files, share view or edit links,
+https://readm3.com/admin. A document's own address (`/viewer?doc=ID`) is its link:
+unlisted, and readable by anyone you send it to, with no account. Choose "Only
+people it is shared with" in Share (or pass `linkAccess: "none"`) to restrict it;
+documents created before 2026-12-17 start restricted. Share view or edit links,
 add named collaborators, and grant access to an organization or team. Every link
 opens in read mode. File owners manage permissions and deletion; editors save new
 versions; the super administrator can manage every user's documents.

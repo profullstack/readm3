@@ -4,7 +4,7 @@
  * measures the account (1,000,000 files, 5 GB stored free, then pay as you go). A click
  * opens the limits, the price, the balance and a way to add funds or sign in.
  */
-import { modal } from "./cloud.ts";
+import { modal, signInHref } from "./cloud.ts";
 import * as stored from "./blobs.ts";
 import { openCheckout } from "./history-panel.ts";
 import { formatStorage, FREE_STORAGE_BYTES, MAX_ACCOUNT_FILES, MAX_BLOB_BYTES, STORAGE_MICROS_PER_GIB_MONTH } from "../src/blob-store.ts";
@@ -100,7 +100,7 @@ export function showUsage() {
   } else {
     const link = document.createElement("a");
     link.className = "primary";
-    link.href = `/account?next=${encodeURIComponent("/viewer")}`;
+    link.href = signInHref();
     link.textContent = "Sign in (free)";
     actions.append(link);
   }

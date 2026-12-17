@@ -112,7 +112,7 @@ function formDialog(
 const input = (name: string, label: string, value = "", type = "text") =>
   `<label>${escape(label)}<input name="${name}" type="${type}" value="${escape(value)}" required maxlength="200"></label>`;
 function auth() {
-  content.innerHTML = `<section class="auth-card"><p class="eyebrow">A home for your Markdown</p><h1>Your next draft starts here.</h1><p>Sign in with your email to create private documents, invite collaborators, and keep every version.</p><a class="primary-action" href="/account?next=${encodeURIComponent(location.pathname + location.search)}">Continue with email →</a></section>`;
+  content.innerHTML = `<section class="auth-card"><p class="eyebrow">A home for your Markdown</p><h1>Your next draft starts here.</h1><p>Sign in with your email to keep documents online, share them by link, invite collaborators, and keep every version.</p><a class="primary-action" href="/account?next=${encodeURIComponent(location.pathname + location.search)}">Continue with email →</a></section>`;
 }
 async function signedIn() {
   const stored = new URLSearchParams(

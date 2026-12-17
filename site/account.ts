@@ -1,9 +1,11 @@
+import { safeNext } from "../src/safe-next.ts";
 type Account = { id: string; email: string | null; displayName: string; emailVerifiedAt: string | null };
 type CoinPayStatus = { enabled: boolean; identities: { providerUserId: string; email: string | null }[]; canUnlink: boolean };
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const panels = ["loading", "sign-in", "check-email", "verify-email", "profile"];
 const requestedNext = new URLSearchParams(location.search).get("next");
-const next = requestedNext && /^\/(?:admin|viewer|checkout|oauth\/authorize)(?:\?|$)/.test(requestedNext) ? requestedNext : null;
+// Back to the page that asked for the sign-in, whichever it was; never to this page itself.
+const next = safeNext(requestedNext) && !/^\/account(?:[/?#]|$)/.test(requestedNext!) ? requestedNext : null;
 let email = "";
 let token: string | null = null;
 /** "Create an account" adds the shared profile fields to the email form; plain sign-in never asks for them. */

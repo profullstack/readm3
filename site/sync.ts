@@ -1,4 +1,4 @@
-import { modal, request, showError, type CloudUser } from "./cloud.ts";
+import { modal, request, showError, signInHref, type CloudUser } from "./cloud.ts";
 import { SYNC_FILES, validateSyncFiles, type ReaderSettings, type SyncedWorkspace } from "../src/sync-schema.ts";
 
 type Files = Record<string, { content: string }>;
@@ -76,7 +76,7 @@ export async function showSync(workspace: SyncWorkspace) {
     if (!user) {
       status.textContent = "Sign in to save your workspace and reader settings across devices.";
       const login = document.createElement("a");
-      login.href = "/account?next=/viewer";
+      login.href = signInHref();
       login.textContent = "Sign in or create an account";
       box.body.append(login);
       return;

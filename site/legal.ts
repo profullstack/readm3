@@ -8,7 +8,7 @@
  * and the stdio one can reach. Change the code, change this page.
  */
 
-export const LEGAL_EFFECTIVE_DATE = "November 11, 2026";
+export const LEGAL_EFFECTIVE_DATE = "December 17, 2026";
 export const LEGAL_PATHS = ["/privacy", "/terms"] as const;
 
 const OPERATOR = "Profullstack, Inc., 16375 Bonnie Lane, Los Gatos, CA 95032, USA";
@@ -63,7 +63,7 @@ export function privacyMain(site: string): string {
 <p>Scripts loaded from other services receive your IP address and browser details when your browser loads them. Nothing is sold, and no advertising profile is built from you.</p>
 
 <h2>5. What is public</h2>
-<p>Nothing you store is public by default. A paste, a shared document or a shared version can be read by anyone who has its link, and share pages are marked noindex. Workspace documents are visible to the people and teams you share them with.</p>
+<p>Nothing you store is listed, searchable or indexed. A paste, a workspace document or a shared version can be read by anyone who has its link, and those pages are marked noindex. A link is a long random address that only reaches the people you give it to. The owner of a workspace document can switch its link off in Share, so that only the people and teams it is shared with can open it; documents created before 17 December 2026 start that way. Synced files stay end-to-end encrypted unless you make them world readable.</p>
 
 <h2>6. AI agents and MCP</h2>
 <p>The hosted MCP server is at <code>${site}/mcp</code> (Streamable HTTP, no login). It has one read-only tool, <code>read_url</code>, which returns the text of a public document at a URL. It needs no account: there is a free hourly allowance per IP address, then an x402 reader pass paid through CoinPay; a signed-in account's session or API token reads without the hourly allowance.</p>

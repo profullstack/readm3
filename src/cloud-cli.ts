@@ -23,10 +23,10 @@ export const CLOUD_USAGE = `Shared Markdown
   readm3 login --no-browser               Always use the copy-and-paste code
   readm3 login --token-stdin              Save a personal API token from /admin instead
   readm3 logout                           Sign out here and end this CLI sign-in
-  readm3 share FILE [--org ID] [--role view|edit] [--force]
+  readm3 share FILE [--org ID] [--role view|edit] [--linkAccess none] [--force]
   readm3 docs list [--org ID] [--search TEXT] [--limit N] [--offset N]
   readm3 docs get ID [--raw]
-  readm3 docs create FILE [--org ID] [--title NAME]
+  readm3 docs create FILE [--org ID] [--title NAME] [--linkAccess none]
   readm3 docs update ID FILE --base VERSION
   readm3 docs delete ID
   readm3 docs history ID
