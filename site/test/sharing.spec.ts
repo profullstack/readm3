@@ -42,13 +42,14 @@ async function action(
   expect(response.ok(), await response.text()).toBe(true);
   return response.json();
 }
-async function create(context: BrowserContext) {
+async function create(context: BrowserContext, linkAccess: "view" | "none" = "none") {
   await register(context);
   const orgs = await action(context, "organizations_list");
   return action(context, "documents_create", {
     orgId: orgs[0].id,
     title: "Project plan.md",
     source: "# Project plan\n\nFirst draft.",
+    linkAccess,
   });
 }
 
@@ -250,7 +251,7 @@ test("super-admin setup gives no access to another user's private file", async (
     ).toHaveCount(0);
     await page.goto(`/viewer?doc=${doc.id}`);
     await expect(page.locator("body")).toContainText(
-      "if this file is private",
+      "not shared with the account you are signed in to",
     );
     await expect(page.locator("#cloud-save")).toBeHidden();
   } finally {
@@ -517,4 +518,29 @@ test("the share dialog stops a link to a document that holds a secret until it i
   await expect(page.getByRole("textbox", { name: "Copy link", exact: true })).toHaveValue(/\/s\//);
   // The people and group forms are not links to anyone, so they never wait on it.
   await expect(page.getByRole("button", { name: "Add collaborator" })).toBeEnabled();
+});
+
+test("a document's own link opens signed out, and signing in from a shared page returns to that page", async ({ page, context, browser }) => {
+  const owner = await browser.newContext({ baseURL: testOrigin });
+  try {
+    // Signed out: the address alone opens a document, read-only.
+    const open = await create(owner, "view");
+    await page.goto(`/viewer?doc=${open.id}`);
+    await expect(page.locator("#document-content")).toContainText("First draft.");
+    await expect(page.locator("#cloud-save")).toBeHidden();
+    // A restricted document asks for sign-in, with a link that comes back to this address.
+    const orgs = await action(owner, "organizations_list");
+    const closed = await action(owner, "documents_create", { orgId: orgs[0].id, title: "Closed.md", source: "# Closed\n\nFor two people.", linkAccess: "none" });
+    await page.goto(`/viewer?doc=${closed.id}`);
+    await expect(page.locator("#document-sign-in")).toHaveAttribute("href", `/account?next=${encodeURIComponent(`/viewer?doc=${closed.id}`)}`);
+    // Signing in from a share link lands on the shared file, not on the account page or an empty viewer.
+    const share = await action(owner, "shares_create", { documentId: closed.id });
+    const path = new URL(share.url).pathname;
+    await register(context);
+    await page.goto(`/account?next=${encodeURIComponent(path)}`);
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await expect(page.locator("#document-content")).toContainText("For two people.");
+  } finally {
+    await owner.close();
+  }
 });

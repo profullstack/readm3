@@ -4,6 +4,7 @@ import {
   modal,
   outputLink,
   showError,
+  signInHref,
   type CloudDocument,
   type CloudUser,
 } from "./cloud.ts";
@@ -15,7 +16,7 @@ import { sensitiveGate, type SensitiveGate } from "./sensitive.ts";
  */
 export function pasteDialog(title: string, source: string) {
   const box = modal("Paste");
-  box.body.innerHTML = `<form class="cloud-form" id="paste-form"><p>A private link with no account. Anyone with the link can read this file; nobody can list or search for it, and it is gone when the link expires. Markdown renders, code is highlighted, a PDF or image shows as itself.</p><label>File name<input name="title" value="${escape(title)}" required maxlength="200"></label><label>Link expires in<select name="expiresIn"><option value="1h">1 hour</option><option value="1d">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select></label><div class="sensitive" role="status" hidden></div><p class="error"></p><button class="primary-action">Create private link</button></form><div id="paste-link"></div><p>Pasting from a terminal? <code>readm3 paste FILE</code>, or see <a href="/paste">readm3.com/paste</a> for curl and the API. To keep a file online with editors and history, <a href="/admin?next=%2Fviewer">sign in</a> and use Share instead.</p>`;
+  box.body.innerHTML = `<form class="cloud-form" id="paste-form"><p>A private link with no account. Anyone with the link can read this file; nobody can list or search for it, and it is gone when the link expires. Markdown renders, code is highlighted, a PDF or image shows as itself.</p><label>File name<input name="title" value="${escape(title)}" required maxlength="200"></label><label>Link expires in<select name="expiresIn"><option value="1h">1 hour</option><option value="1d">1 day</option><option value="7d" selected>7 days</option><option value="30d">30 days</option></select></label><div class="sensitive" role="status" hidden></div><p class="error"></p><button class="primary-action">Create private link</button></form><div id="paste-link"></div><p>Pasting from a terminal? <code>readm3 paste FILE</code>, or see <a href="/paste">readm3.com/paste</a> for curl and the API. To keep a file online with editors and history, <a href="${escape(signInHref())}">sign in</a> and use Share instead.</p>`;
   const form = box.body.querySelector("form")!;
   const gate = sensitiveGate(form.querySelector<HTMLElement>(".sensitive")!, form.querySelector("button")!);
   gate.check(source);
@@ -63,17 +64,25 @@ export async function publish(
   const orgs =
     await action<{ id: string; name: string }[]>("organizations_list");
   const box = modal("Save to your workspace");
-  box.body.innerHTML = `<form class="cloud-form"><label>File name<input name="title" value="${escape(title)}" required maxlength="200"></label><label>Organization<select name="orgId">${orgs.map((o) => `<option value="${o.id}">${escape(o.name)}</option>`).join("")}</select></label><p class="permission-note">This uploads the current file to your private workspace. You choose who can view or edit it next.</p><p class="error" role="alert"></p><button class="primary-action">Save online</button></form>`;
+  box.body.innerHTML = `<form class="cloud-form"><label>File name<input name="title" value="${escape(title)}" required maxlength="200"></label><label>Organization<select name="orgId">${orgs.map((o) => `<option value="${o.id}">${escape(o.name)}</option>`).join("")}</select></label><label>Who can open its link<select name="linkAccess"><option value="view">Everyone who has the link can read it</option><option value="none">Only people I share it with</option></select></label><div class="sensitive" role="status" hidden></div><p class="permission-note">This uploads the current file to your workspace. Its link is not listed or searchable: only someone you give it to can open it, and they need no account to read. You choose who can edit it next.</p><p class="error" role="alert"></p><button class="primary-action">Save online</button></form>`;
   const form = box.body.querySelector("form")!;
+  // A link anyone can read waits on the secret check; a restricted document has nothing to warn about.
+  const gate = sensitiveGate(form.querySelector<HTMLElement>(".sensitive")!, form.querySelector("button")!);
+  const linkSelect = form.querySelector<HTMLSelectElement>('select[name="linkAccess"]')!;
+  const recheck = () => gate.check(linkSelect.value === "view" ? source : null);
+  linkSelect.onchange = recheck;
+  recheck();
   form.onsubmit = async (e) => {
     e.preventDefault();
     const button = form.querySelector("button")!;
+    if (gate.blocked()) return;
     button.disabled = true;
     try {
       const data = new FormData(form);
       const doc = await action<CloudDocument>("documents_create", {
         title: data.get("title"),
         orgId: data.get("orgId"),
+        linkAccess: data.get("linkAccess"),
         source,
       });
       box.close();
@@ -82,7 +91,7 @@ export async function publish(
     } catch (error) {
       showError(form.querySelector<HTMLElement>(".error")!, error);
     } finally {
-      button.disabled = false;
+      button.disabled = gate.blocked();
     }
   };
 }
@@ -103,7 +112,7 @@ export async function sharing(
     }).catch(() => []),
   ]);
   const box = modal(`Share ${doc.title}`);
-  box.body.innerHTML = `<p class="permission-note">Viewers can read. Editors can save new versions. Only you and the super admin can change permissions or delete the file.</p><form id="link-form" class="cloud-form"><label>Anyone with the link<select name="role"><option value="view">Can view</option><option value="edit">Can edit</option></select></label><label>Version<select name="version"><option value="">Latest version (follows future saves)</option><option value="${doc.version.id}">This version only (view only)</option></select></label><label>Link and code expire<select name="expires"><option value="">Never</option><option value="1">In 1 day</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></label><div class="sensitive" role="status" hidden></div><button class="primary-action">Create share link</button></form><div id="new-link"></div><div id="existing-links"></div><h3>People</h3><form id="person-form" class="cloud-form"><label>Email or username<input name="username" required placeholder="name@example.com"></label><label>Permission<select name="role"><option value="view">Can view</option><option value="edit">Can edit</option></select></label><button>Add collaborator</button></form><div id="existing-people"></div><h3>Organization and team access</h3><form id="group-form" class="cloud-form"><label>Group<select name="teamId"><option value="">Whole organization</option>${teams.map((t) => `<option value="${t.id}"${doc.teamId === t.id ? " selected" : ""}>${escape(t.name)}</option>`).join("")}</select></label><label>Permission<select name="access">${["private", "view", "edit"].map((v) => `<option value="${v}"${doc.access === v ? " selected" : ""}>${v === "private" ? "No group access" : v === "view" ? "Can view" : "Can edit"}</option>`).join("")}</select></label><button>Update group access</button></form><h3>Ownership</h3><form id="transfer-form" class="cloud-form"><label>New owner’s email or username<input name="username" required></label><button class="danger-action">Transfer ownership</button></form><p class="error" role="alert"></p>`;
+  box.body.innerHTML = `<p class="permission-note">Viewers can read. Editors can save new versions. Only you and the super admin can change permissions or delete the file.</p><h3>This document’s link</h3><div id="document-link"></div><form id="link-access-form" class="cloud-form"><label>Who can open it<select name="linkAccess"><option value="view"${doc.linkAccess === "view" ? " selected" : ""}>Everyone who has the link can read it</option><option value="none"${doc.linkAccess === "view" ? "" : " selected"}>Only people it is shared with</option></select></label><p class="permission-note" id="link-access-note"></p><button>Update link access</button></form><h3>More links</h3><p class="permission-note">A separate link you can revoke by itself: for editing, for one pinned version, or with an expiry.</p><form id="link-form" class="cloud-form"><label>Anyone with the link<select name="role"><option value="view">Can view</option><option value="edit">Can edit</option></select></label><label>Version<select name="version"><option value="">Latest version (follows future saves)</option><option value="${doc.version.id}">This version only (view only)</option></select></label><label>Link and code expire<select name="expires"><option value="">Never</option><option value="1">In 1 day</option><option value="7">In 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></label><div class="sensitive" role="status" hidden></div><button class="primary-action">Create share link</button></form><div id="new-link"></div><div id="existing-links"></div><h3>People</h3><form id="person-form" class="cloud-form"><label>Email or username<input name="username" required placeholder="name@example.com"></label><label>Permission<select name="role"><option value="view">Can view</option><option value="edit">Can edit</option></select></label><button>Add collaborator</button></form><div id="existing-people"></div><h3>Organization and team access</h3><form id="group-form" class="cloud-form"><label>Group<select name="teamId"><option value="">Whole organization</option>${teams.map((t) => `<option value="${t.id}"${doc.teamId === t.id ? " selected" : ""}>${escape(t.name)}</option>`).join("")}</select></label><label>Permission<select name="access">${["private", "view", "edit"].map((v) => `<option value="${v}"${doc.access === v ? " selected" : ""}>${v === "private" ? "No group access" : v === "view" ? "Can view" : "Can edit"}</option>`).join("")}</select></label><button>Update group access</button></form><h3>Ownership</h3><form id="transfer-form" class="cloud-form"><label>New owner’s email or username<input name="username" required></label><button class="danger-action">Transfer ownership</button></form><p class="error" role="alert"></p>`;
   const error = box.body.querySelector<HTMLElement>(".error")!;
   function bind(selector: string, fn: (data: FormData) => Promise<void>, gate?: SensitiveGate) {
     const form = box.body.querySelector<HTMLFormElement>(selector)!;
@@ -143,6 +152,20 @@ export async function sharing(
     };
     parent.append(b);
   }
+  // The address in the address bar is the link most people send: show it, and who it opens for.
+  outputLink(box.body.querySelector<HTMLElement>("#document-link")!, `${location.origin}/viewer?doc=${encodeURIComponent(doc.id)}`, "Copy document link");
+  box.body.querySelector<HTMLElement>("#link-access-note")!.textContent = doc.linkAccess === "view"
+    ? "Anyone you send this link to can read the document, without an account. It is not listed or searchable."
+    : "Only you, the people below and your group can open this link. Anyone else is asked to sign in and is then refused.";
+  bind("#link-access-form", async (data) => {
+    doc = await action<CloudDocument>("documents_update", {
+      documentId: doc.id,
+      baseVersion: doc.currentVersion,
+      linkAccess: data.get("linkAccess"),
+    });
+    onUpdated(doc);
+    await refresh();
+  });
   // Anyone with the link sees what the document holds; warn about it here.
   const linkForm = box.body.querySelector<HTMLFormElement>("#link-form")!;
   const linkGate = sensitiveGate(linkForm.querySelector<HTMLElement>(".sensitive")!, linkForm.querySelector("button")!);

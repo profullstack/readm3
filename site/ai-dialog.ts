@@ -1,4 +1,4 @@
-import { ApiError } from "./cloud.ts";
+import { ApiError, signInHref } from "./cloud.ts";
 import { dollars, el } from "./history-panel.ts";
 
 /**
@@ -45,9 +45,9 @@ export function aiDialog(className: string, id: string, title: string, closeLabe
 }
 
 /** "Sign in (free) to …", returning here afterwards. */
-export function signInLine(what: string, next = location.pathname + location.search): HTMLElement {
+export function signInLine(what: string, next = location.pathname + location.search + location.hash): HTMLElement {
   const link = el("a", undefined, "Sign in (free)");
-  link.href = `/account?next=${encodeURIComponent(next)}`;
+  link.href = signInHref(next);
   const line = el("p");
   line.append(link, ` ${what}`);
   return line;

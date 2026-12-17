@@ -12,6 +12,8 @@ export interface CloudDocument {
   orgId: string;
   teamId: string | null;
   access: string;
+  /** "view": whoever has the document's address can read it. "none": only the people it is shared with. */
+  linkAccess?: string;
   title: string;
   currentVersion: string;
   canEdit: boolean;
@@ -55,6 +57,9 @@ export async function request<T = unknown>(
     );
   return data as T;
 }
+/** The sign-in page, coming back to this page (the document that is open) afterwards. */
+export const signInHref = (next = location.pathname + location.search + location.hash) =>
+  `/account?next=${encodeURIComponent(next)}`;
 export const action = <T = unknown>(
   operation: string,
   args: Record<string, unknown> = {},

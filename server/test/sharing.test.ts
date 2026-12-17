@@ -63,6 +63,7 @@ test("view/edit links enforce capability boundaries, never grant ownership, and 
       await owner.action("documents_create", {
         orgId: owner.org.id,
         title: "Draft.md",
+        linkAccess: "none",
         source: "# First",
       })
     ).data;
@@ -175,6 +176,7 @@ test("named editors can save but only owners manage sharing, history, deletion, 
       await owner.action("documents_create", {
         orgId: owner.org.id,
         title: "Design.md",
+        linkAccess: "none",
         source: "# Design",
       })
     ).data;
@@ -297,6 +299,7 @@ test("organization/team membership controls inherited access without taking file
       await owner.action("documents_create", {
         orgId: owner.org.id,
         title: "Team.md",
+        linkAccess: "none",
         source: "# Team",
         teamId: team.id,
         access: "view",
@@ -316,6 +319,7 @@ test("organization/team membership controls inherited access without taking file
       await member.action("documents_create", {
         orgId: owner.org.id,
         title: "Mine.md",
+        linkAccess: "none",
         source: "# Private",
       })
     ).data;
@@ -448,6 +452,7 @@ test("the one-time super-admin claim is secret gated and gives no access to othe
       await first.action("documents_create", {
         orgId: first.org.id,
         title: "Private.md",
+        linkAccess: "none",
         source: "# Private",
       })
     ).data;
@@ -753,6 +758,74 @@ test("every share link gets a six-digit voice code that opens it read-only and d
     f.store.shareCode();
     expect(f.store.get<{ code: string | null }>("SELECT code FROM shares WHERE id=?", soon.id)!.code).toBeNull();
     expect((await f.call("codes/12345")).status).not.toBe(200);
+  } finally {
+    f.store.close();
+  }
+});
+
+test("a new document opens by its own address for whoever has it, read-only, until its owner restricts it", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.account();
+    const stranger = await f.account();
+    const doc = (await owner.action("documents_create", { orgId: owner.org.id, title: "Shared.md", source: "# Hello" })).data;
+    expect(doc.linkAccess).toBe("view");
+    // Signed out, and signed in as someone it was never shared with: readable, nothing more.
+    const anonymous = await f.call(`documents/${doc.id}`);
+    expect(anonymous.status).toBe(200);
+    expect(anonymous.data.version.source).toBe("# Hello");
+    expect(anonymous.data.canEdit).toBe(false);
+    expect(anonymous.data.canManage).toBe(false);
+    const seen = await stranger.action("documents_get", { documentId: doc.id });
+    expect(seen.status).toBe(200);
+    expect(seen.data.canEdit).toBe(false);
+    // The address reads the current version only: no history, no writes, no listing, no sharing.
+    expect((await f.call(`documents/${doc.id}/versions`)).status).toBe(401);
+    expect((await f.call(`documents/${doc.id}`, "PATCH", { baseVersion: doc.currentVersion, source: "# No" })).status).toBe(401);
+    expect((await stranger.action("versions_list", { documentId: doc.id })).status).toBe(404);
+    expect((await stranger.action("documents_update", { documentId: doc.id, baseVersion: doc.currentVersion, source: "# No" })).status).toBe(404);
+    expect((await stranger.action("shares_create", { documentId: doc.id })).status).toBe(404);
+    expect((await stranger.action("documents_list", {})).data.map((d: { id: string }) => d.id)).not.toContain(doc.id);
+    // Only the owner changes it, and restricting takes effect at once.
+    expect((await stranger.action("documents_update", { documentId: doc.id, baseVersion: doc.currentVersion, linkAccess: "none" })).status).toBe(404);
+    expect((await owner.action("documents_update", { documentId: doc.id, baseVersion: doc.currentVersion, linkAccess: "everyone" })).status).toBe(400);
+    const restricted = await owner.action("documents_update", { documentId: doc.id, baseVersion: doc.currentVersion, linkAccess: "none" });
+    expect(restricted.data.linkAccess).toBe("none");
+    expect((await f.call(`documents/${doc.id}`)).status).toBe(401);
+    expect((await stranger.action("documents_get", { documentId: doc.id })).status).toBe(404);
+    // An address that matches nothing answers the same as a restricted one.
+    expect((await f.call("documents/AAAAAAAAAAAAAAAA")).status).toBe(401);
+    expect((await owner.action("documents_create", { orgId: owner.org.id, title: "Bad.md", source: "# x", linkAccess: "edit" })).status).toBe(400);
+  } finally {
+    f.store.close();
+  }
+});
+
+test("documents from before link access existed stay restricted", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.account();
+    const doc = (await owner.action("documents_create", { orgId: owner.org.id, title: "Old.md", source: "# Old" })).data;
+    // What the migration leaves on an existing row.
+    f.store.run("UPDATE documents SET linkAccess='none' WHERE id=?", doc.id);
+    expect((await f.call(`documents/${doc.id}`)).status).toBe(401);
+    expect((await owner.action("documents_get", { documentId: doc.id })).data.linkAccess).toBe("none");
+  } finally {
+    f.store.close();
+  }
+});
+
+test("a new document that looks like it holds a secret starts restricted unless its owner chooses the link", async () => {
+  const f = fixture();
+  try {
+    const owner = await f.account();
+    const source = "# Deploy\n\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI7K7MDENGbPxRfiCY9EXAMPLE1\n";
+    const quiet = (await owner.action("documents_create", { orgId: owner.org.id, title: "Deploy.md", source })).data;
+    expect(quiet.linkAccess).toBe("none");
+    expect((await f.call(`documents/${quiet.id}`)).status).toBe(401);
+    const chosen = (await owner.action("documents_create", { orgId: owner.org.id, title: "Deploy2.md", source, linkAccess: "view" })).data;
+    expect(chosen.linkAccess).toBe("view");
+    expect((await f.call(`documents/${chosen.id}`)).status).toBe(200);
   } finally {
     f.store.close();
   }

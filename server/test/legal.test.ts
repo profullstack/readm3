@@ -12,7 +12,7 @@ for (const [name, main, heading] of [
   test(`/${name} is headed "${heading}", dated, and names the operator and MCP endpoint`, () => {
     expect(main).toContain(`<h1>${heading}</h1>`);
     expect(main).toContain(`Effective date: ${LEGAL_EFFECTIVE_DATE}`);
-    expect(LEGAL_EFFECTIVE_DATE).toBe("November 11, 2026");
+    expect(LEGAL_EFFECTIVE_DATE).toBe("December 17, 2026");
     expect(main).toContain("Profullstack, Inc., 16375 Bonnie Lane, Los Gatos, CA 95032, USA");
     expect(main).toContain("support@profullstack.com");
     expect(main).toContain(`${SITE}/mcp`);

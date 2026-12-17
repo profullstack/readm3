@@ -163,3 +163,25 @@ describe("email-verified accounts", () => {
     expect(user.admin).toBe(0); expect(user.email).toBe("person@example.com");
   });
 });
+
+describe("where sign-in returns to", () => {
+  test("the emailed link carries any page of this site, so a shared file opens again after sign-in", async () => {
+    const { mail, request } = fixture();
+    const shared = "/s/" + "a".repeat(43);
+    expect((await request("email", { email: "reader@example.com", next: shared })).status).toBe(200);
+    expect(new URL(mail.at(-1)!.url).searchParams.get("next")).toBe(shared);
+    expect((await request("email", { email: "second@example.com", next: "/viewer?doc=abc123#intro" })).status).toBe(200);
+    expect(new URL(mail.at(-1)!.url).searchParams.get("next")).toBe("/viewer?doc=abc123#intro");
+    expect(new URL(mail.at(-1)!.url).hash.startsWith("#verify=")).toBe(true);
+  });
+  test("another host, the API and malformed paths are dropped", async () => {
+    const { safeNext } = await import("../../src/safe-next.ts");
+    for (const good of ["/viewer", "/viewer?doc=abc", "/s/" + "b".repeat(43), "/c/437301", "/p/" + "c".repeat(43), "/f/abc/notes.md", "/files", "/admin?next=%2Fviewer", "/oauth/authorize?client_id=x", "/apiary"])
+      expect(safeNext(good)).toBe(good);
+    for (const bad of ["//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "https://evil.example", "evil.example", "javascript:alert(1)", "", "/api", "/api/auth/logout", "/api?x=1", "/a\\b", "/" + "x".repeat(2001), null, undefined, 7])
+      expect(safeNext(bad)).toBeNull();
+    const { mail, request } = fixture();
+    expect((await request("email", { email: "reader@example.com", next: "//evil.example/s/x" })).status).toBe(200);
+    expect(new URL(mail.at(-1)!.url).searchParams.get("next")).toBeNull();
+  });
+});

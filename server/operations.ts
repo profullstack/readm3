@@ -347,7 +347,8 @@ export function operate(
     case "documents_create":
       return store.createDocument(user, args);
     case "documents_get":
-      return store.view(user, docId());
+      // By its own address: a document whose link access is "view" opens for whoever has it.
+      return store.view(user, docId(), undefined, undefined, true);
     case "documents_update":
       return store.updateDocument(user, docId(), args);
     case "documents_delete": {
