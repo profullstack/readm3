@@ -72,6 +72,7 @@
     "@profullstack/player": "0.17.0",
     "@types/bun": "^1.4.4",
     "@types/node": "^22.20.5",
+    "prettier": "^3.10.3",
     "typescript": "^7.0.2"
   },
   "keywords": [

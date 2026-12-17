@@ -1,3 +1,4 @@
+import { languageForName } from "../src/code.ts";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
@@ -32,7 +33,10 @@ const ALIASES: Record<string, string> = { bash: "shell", xml: "html", ini: "toml
 function describe(path: string, languageId?: string): LanguageDescription | null {
   const byName = LanguageDescription.matchFilename(languages, path.split("/").at(-1)!);
   if (byName) return byName;
-  const name = languageId === undefined ? "" : ALIASES[languageId] ?? languageId;
+  // An extension CodeMirror does not list (.webmanifest, .geojson, .jsonc, .plist) is still one
+  // readm3 knows (src/code.ts): without this the editor showed such a file with no colours.
+  const id = languageId ?? languageForName(path)?.id;
+  const name = id === undefined ? "" : ALIASES[id] ?? id;
   return name ? LanguageDescription.matchLanguageName(languages, name, false) : null;
 }
 
