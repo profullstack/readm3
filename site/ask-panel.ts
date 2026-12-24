@@ -11,10 +11,14 @@ import type { Document } from "./workspace.ts";
  * the first 10 questions each day are free (server/billing.ts FREE_QUESTIONS_PER_DAY),
  * then each is paid from the prepaid balance; admins are never charged. Every answer can
  * be read aloud with Listen, like a summary (site/ai-dialog.ts).
+ *
+ * Asked for a spreadsheet or a chart, the answer comes with an Excel file to download
+ * (server/workbook.ts), made from a table pasted into the question or one in the files.
  */
+interface AnswerFile { name: string; mime: string; data: string; }
 interface FreeQuestions { perDay: number; left: number; resetsAt: string; }
-interface Answered { answer: string; summaryId?: string; listen?: boolean; chargedMicros: number; free: boolean; exempt?: boolean; freeQuestions: FreeQuestions; balanceMicros: number; }
-type Turn = { question: string; answer: string };
+interface Answered { answer: string; file?: AnswerFile; summaryId?: string; listen?: boolean; chargedMicros: number; free: boolean; exempt?: boolean; freeQuestions: FreeQuestions; balanceMicros: number; }
+type Turn = { question: string; answer: string; file?: AnswerFile };
 
 const MAX_TEXT = 400 * 1024;
 const MAX_FILES = 500;
@@ -40,6 +44,21 @@ export function gather(documents: Document[], scope: { file?: string; folder?: s
   return { files, skipped };
 }
 
+/** The file an answer came with, as a button that saves it. */
+function downloadButton(file: AnswerFile): HTMLButtonElement {
+  const button = el("button", "primary", `Download ${file.name}`);
+  button.type = "button";
+  button.onclick = () => {
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data), (char) => char.charCodeAt(0))], { type: file.mime }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+  return button;
+}
+
 const freeLine = (free: FreeQuestions) => free.left > 0
   ? `${free.left} of ${free.perDay} free questions left today`
   : `Today's ${free.perDay} free questions are used; more at midnight UTC`;
@@ -48,7 +67,7 @@ export async function showAsk(documents: () => Document[], active: string, topUp
   const box = aiDialog("ask-dialog", "ask-title", "Ask AI about your files", "Close Ask AI");
   box.insertAdjacentHTML("beforeend", `<label class="ask-scope">Ask about <select id="ask-scope"></select></label>
 <div class="summary-body ask-log" aria-live="polite"></div>
-<form class="ask-form"><textarea id="ask-question" rows="3" placeholder="What does this say about…? Where is… set? Summarize the decisions in this folder." aria-label="Your question"></textarea><button type="submit" class="primary">Ask</button></form>
+<form class="ask-form"><textarea id="ask-question" rows="3" placeholder="What does this say about…? Where is… set? Summarize the decisions in this folder. Or paste a table: make an Excel file with charts." aria-label="Your question"></textarea><button type="submit" class="primary">Ask</button></form>
 <p class="history-account"></p>`);
   const log = box.querySelector<HTMLElement>(".ask-log")!;
   const account = box.querySelector<HTMLElement>(".history-account")!;
@@ -67,9 +86,10 @@ export async function showAsk(documents: () => Document[], active: string, topUp
   const turns = new Map<number, (Turn & { summaryId?: string })[]>();
   let listen = false;
   /** One answer on screen, with Listen when the server has a voice. */
-  const answerBlock = (answer: string, summaryId?: string) => {
+  const answerBlock = (answer: string, summaryId?: string, file?: AnswerFile) => {
     const block = el("div", "ask-answer");
     block.append(el("p", "summary-text", answer));
+    if (file) block.append(downloadButton(file));
     if (listen && summaryId) block.append(listenControl(summaryId, "Listen to this answer", box, topUp));
     return block;
   };
@@ -78,7 +98,7 @@ export async function showAsk(documents: () => Document[], active: string, topUp
     const { files, skipped } = gather(documents(), scopes[Number(select.value)]!.scope);
     const past = turns.get(Number(select.value)) ?? [];
     log.replaceChildren();
-    for (const turn of past) log.append(el("p", "ask-question", turn.question), answerBlock(turn.answer, turn.summaryId));
+    for (const turn of past) log.append(el("p", "ask-question", turn.question), answerBlock(turn.answer, turn.summaryId, turn.file));
     if (!past.length) say(files.length
       ? `${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"} will be read${skipped ? ` (${skipped.toLocaleString()} left out: not text, too large, or past 400 KB)` : ""}. Ask anything about ${files.length === 1 ? "it" : "them"}.`
       : "There is no text to ask about here. Pick a folder or the whole workspace.");
@@ -105,7 +125,8 @@ export async function showAsk(documents: () => Document[], active: string, topUp
     if (!question || submit.disabled) return;
     const index = Number(select.value);
     const { files, skipped } = gather(documents(), scopes[index]!.scope);
-    if (!files.length) { say("There is no text to ask about here. Pick a folder or the whole workspace."); return; }
+    // A table pasted into the question needs no file.
+    if (!files.length && !/[\t|,;]/.test(question)) { say("There is no text to ask about here. Pick a folder or the whole workspace."); return; }
     const past = turns.get(index) ?? [];
     if (!past.length) log.replaceChildren();
     const pending = el("p", "history-empty", "Thinking…");
@@ -115,8 +136,8 @@ export async function showAsk(documents: () => Document[], active: string, topUp
     try {
       const result = await request<Answered>("ask", "POST", { question, files, skipped, history: past.map(({ question, answer }) => ({ question, answer })) });
       listen = !!result.listen;
-      pending.replaceWith(answerBlock(result.answer, result.summaryId));
-      turns.set(index, [...past, { question, answer: result.answer, summaryId: result.summaryId }]);
+      pending.replaceWith(answerBlock(result.answer, result.summaryId, result.file));
+      turns.set(index, [...past, { question, answer: result.answer, summaryId: result.summaryId, file: result.file }]);
       const cost = result.exempt ? "Admin, no charge" : result.free ? "Free" : dollars(result.chargedMicros);
       account.textContent = result.exempt ? cost : `${cost} · ${freeLine(result.freeQuestions)} · balance ${dollars(result.balanceMicros)}`;
     } catch (error) {

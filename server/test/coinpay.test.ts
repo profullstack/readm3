@@ -1,3 +1,4 @@
+import { ensurePassColumn } from "../pass.ts";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Accounts } from "../accounts.ts";
@@ -219,4 +220,11 @@ test("the CLI exchange turns a loopback CoinPay grant into a readm3 API token", 
   expect((await f.call("me", { bearer: exchanged.data.token })).data.user.displayName).toBe("CLI");
   // Codes are single use.
   expect((await f.call("coinpay/oauth/cli-exchange", { data: { code, code_verifier: verifier, redirect_uri: redirectUri } })).status).toBe(400);
+});
+
+test("a first sign-in still links once the Pass column has been added to the identities table", async () => {
+  const f = fixture();
+  ensurePassColumn(f.store);
+  const done = await f.web({ sub: "cp_late", name: "Late", email: "late@example.com" });
+  expect((await f.me(done.cookie)).displayName).toBe("Late");
 });

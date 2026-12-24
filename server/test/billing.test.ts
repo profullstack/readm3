@@ -158,7 +158,7 @@ describe("document summaries", () => {
   test("a long document is cut to the budget and says so; empty and failed ones cost nothing", async () => {
     const text = documentPrompt("big.md", "x".repeat(100_000));
     expect(text.length).toBeLessThan(61_000);
-    expect(text).toContain("Only the first 60,000 of 100,000 characters");
+    expect(text).toContain("Only the first 38,000 of 100,000 characters");
     const f = await fixture(async () => { throw new Error("down"); });
     expect((await f.call("summaries/document", "POST", { path: "a.md", text: "  " }, f.auth)).status).toBe(400);
     expect((await f.call("summaries/document", "POST", { path: "a.md", text: "hello" }, f.auth)).status).toBe(502);
@@ -439,6 +439,36 @@ describe("ask", () => {
     expect((await f.call("ask", "POST", { ...args, files: [] }, f.auth)).status).toBe(400);
     expect((await f.call("ask", "POST", { ...args, files: [{ path: "big.txt", text: "x".repeat(401 * 1024) }] }, f.auth)).status).toBe(413);
   });
+});
+
+describe("ask for a spreadsheet", () => {
+  const table = "make an xlsx with charts\n\nName\tSold\nPear\t4\nPlum\t9";
+  test("made from the pasted table with no model, no charge and no free question used", async () => {
+    let calls = 0;
+    const f = await fixture(async () => { calls++; throw new Error("down"); });
+    const done = await f.call("ask", "POST", { question: table, files: [] }, f.auth);
+    expect(done.status).toBe(200);
+    expect(done.data.file.name).toEndWith(".xlsx");
+    expect(done.data).toMatchObject({ chargedMicros: 0, freeQuestions: { left: 10 } });
+    expect(calls).toBe(0);
+  });
+  test("with no table to use, the model writes one and it becomes the file", async () => {
+    const f = await fixture(async (system) => ({ text: system.includes("Markdown table") ? "| Port | Uses |\n| --- | --- |\n| web | 3 |\n| db | 5 |" : "no", usage: { input_tokens: 10, output_tokens: 10 }, refused: false }));
+    const done = await f.call("ask", "POST", { question: "make a chart of port use", files: [{ path: "a.md", text: "web 3, db 5" }] }, f.auth);
+    expect(done.data.file.mime).toContain("spreadsheetml");
+    expect(done.data.freeQuestions.left).toBe(9);
+  });
+});
+
+test("a long question is cut to what c0mpute reads, keeping the part that answers it", async () => {
+  let sent = "";
+  const f = await fixture(async (_system, text) => { sent = text; return { text: "4711", usage: { input_tokens: 10, output_tokens: 10 }, refused: false }; });
+  const filler = "nothing to see on this line\n".repeat(5_000);
+  const done = await f.call("ask", "POST", { question: "Which port does zebra use?", files: [{ path: "a.md", text: `${filler}zebra port 4711\n${filler}` }] }, f.auth);
+  expect(sent.length).toBeLessThanOrEqual(40_000);
+  expect(sent).toContain("zebra port 4711");
+  expect(done.data.partial).toBe(true);
+  expect(done.data.answer).toContain("longer than one question can read");
 });
 
 describe("admins", () => {
