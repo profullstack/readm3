@@ -278,6 +278,7 @@ function home(): string {
     <div class="card"><h3>A workspace for your team.</h3><p>Organize people into organizations and teams. Share with a whole group, a few collaborators, or anyone with your link.</p></div>
     <div class="card"><h3>A plain text editor.</h3><p>Line numbers, multiple cursors, find and replace, folding, <code>Ctrl+P</code> to any file and <code>Ctrl+Shift+P</code> for every command. Open a folder from disk and <code>Ctrl+S</code> saves back to it. <a href="/viewer">Open the editor</a>.</p></div>
     <div class="card"><h3>Files up to 5 GB, a million of them.</h3><p>A free account lifts the limits: up to 1,000,000 files (250,000 of them synced), each up to 5 GB, with 5 GB of end-to-end encrypted storage that syncs to every device. Need more? Pay as you go, $0.05 per GB a month, from a CoinPay balance.</p></div>
+    <div class="card"><h3>Excel files, read and edited.</h3><p>Open an <code>.xlsx</code> and see its sheets and charts. Edit cells and formulas, and it recalculates on your device; saving keeps the formatting, charts and macros as they were. Nothing is uploaded to do it.</p></div>
     <div class="card"><h3>CSV and TSV as a table.</h3><p>Open a <code>.csv</code> or <code>.tsv</code> and it reads as a grid, not a wall of commas: click a column to sort, filter rows with <code>city:london age&gt;30 !draft</code>, open a row as a sheet, see a column's min, max, mean and top values, and copy or download just the rows you kept. The same in the terminal (<code>readm3 data.csv</code>), the desktop app, and on a paste link. <a href="/viewer">Try it</a>.</p></div>
     <div class="card"><h3>Summarize any document.</h3><p>Press Summarize in the editor for a short abstract and the key points of the open file, written by Claude. The first 10 documents a week are free on a free account; after that, pay as you go from a CoinPay balance, usually a fraction of a cent each. <a href="/viewer">Try it</a>.</p></div>
     <div class="card"><h3>Take the editor with you.</h3><p>Install readm3 from your browser, or get the desktop app: Linux <a href="${REPO}/releases/latest/download/readm3-linux-x86_64.AppImage">AppImage</a> or <a href="${REPO}/releases/latest/download/readm3-linux-x86_64.flatpak">Flatpak</a>, macOS for <a href="${REPO}/releases/latest/download/readm3-mac-arm64.dmg">Apple silicon</a> or <a href="${REPO}/releases/latest/download/readm3-mac-x64.dmg">Intel</a>, <a href="${REPO}/releases/latest/download/readm3-windows-x64-setup.exe">Windows</a>. Then <code>readm3 edit .</code> opens a folder from the terminal, like <code>subl .</code>. Local files work offline; shared documents stay connected.</p></div>
@@ -485,6 +486,7 @@ terminal.
 - Editor: ${SITE}/viewer (installable, offline text editor for Markdown and code: multiple cursors, find and replace, Ctrl+P quick open, command palette, saves back to files on disk)
 - Desktop app: ${REPO}/releases/latest (the same editor for Linux as AppImage and Flatpak, macOS dmg, Windows installer); \`readm3 edit PATH...\` opens files and folders in it
 - Summaries: Summarize in ${SITE}/viewer, or POST /api/v1/summaries/document { path, text } signed in (10 free documents a week, then pay as you go)
+- Excel: .xlsx and .xlsm open in ${SITE}/viewer and the desktop app with sheets, charts and cell editing (formulas recalculated on the device); the terminal reader and \`readm3 --print book.xlsx\` read them; MCP table_query takes a workbook with \`sheet\`
 - Tables: CSV and TSV (also .tab, .psv) open as a sortable, filterable grid in the terminal reader (hqtui data grid), ${SITE}/viewer, the desktop app and paste links; \`readm3 --print data.csv\` prints an aligned table. Filter language: free text, col:text, col=v, col!=v, col>n, col<=n, !negate, #3 for the third column
 - Document codes: every share link has a six-digit code that lasts as long as the link (optional expiry); ${SITE}/c/<code> or GET /api/v1/codes/<code> opens it read-only, no account (for voice: "open document 437301")
 - Ask AI: ${SITE}/talk, or Ask AI in ${SITE}/viewer: questions about a file, a folder or the workspace; POST /api/v1/ask { question, files: [{ path, text }], history? } signed in; asked for a spreadsheet or charts it returns file { name, mime, data (base64 .xlsx) } made from the table in the question or files, free (otherwise 10 free questions a day, then pay as you go)
@@ -577,13 +579,20 @@ const seed = asset("documents.json", JSON.stringify({
     { path: "examples/demo.md", source: readFileSync(join(here, "content/demo.md"), "utf8") },
   ],
 }));
+// The spreadsheet engine (sk33p, WebAssembly) is fetched the first time a workbook is edited.
+const engineWasm = readFileSync(join(root, "node_modules/@profullstack/sk33p-engine/dist/sk33p.wasm"));
+const engineAsset = `/viewer-assets/sk33p-${createHash("sha256").update(engineWasm).digest("hex").slice(0, 12)}.wasm`;
+mkdirSync(join(out, "viewer-assets"), { recursive: true });
+writeFileSync(join(out, engineAsset), engineWasm);
 // Split: the editor (CodeMirror) and each language grammar are chunks fetched on first
 // use, so reading a document never downloads them. Chunks import the entry back by its
 // name, so Bun names (and hashes) every file itself and the seed URL goes in by define.
 const bundled = await Bun.build({
   entrypoints: [join(here, "viewer.ts")], target: "browser", minify: true, splitting: true,
   naming: { entry: "[name]-[hash].[ext]", chunk: "chunk-[hash].[ext]" },
-  define: { __SEED_URL__: JSON.stringify(seed) },
+  // The engine's loader imports this only when it finds itself in Node.
+  external: ["module"],
+  define: { __SEED_URL__: JSON.stringify(seed), __ENGINE_WASM__: JSON.stringify(engineAsset) },
 });
 if (!bundled.success) throw new AggregateError(bundled.logs, "Viewer build failed");
 const chunks: string[] = [];
@@ -793,7 +802,7 @@ write("manifest.webmanifest", JSON.stringify({
   background_color: "#05070a", theme_color: "#05070a", lang: "en",
   icons: [192, 512].flatMap((size) => ["any", "maskable"].map((purpose) => ({ src: `/viewer-assets/icon-${size}.png`, sizes: `${size}x${size}`, type: "image/png", purpose }))),
 }));
-const precache = ["/viewer", script, ...chunks, viewerCss, sharedCss, adminCss, seed, "/viewer.webmanifest", "/favicon.svg", "/viewer-assets/icon-192.png", "/viewer-assets/icon-512.png"];
+const precache = ["/viewer", script, ...chunks, engineAsset, viewerCss, sharedCss, adminCss, seed, "/viewer.webmanifest", "/favicon.svg", "/viewer-assets/icon-192.png", "/viewer-assets/icon-512.png"];
 const cacheVersion = createHash("sha256").update(viewerHtml + precache.join("|")).digest("hex").slice(0, 16);
 write("viewer-sw.js", readFileSync(join(here, "assets/viewer-sw.js"), "utf8")
   .replace("__CACHE_NAME__", `readm3-viewer-${cacheVersion}`).replace("__PRECACHE__", JSON.stringify(precache)));

@@ -74,8 +74,9 @@ function showPairs(title: string, pairs: { label: string; value: string }[], not
   box.showModal();
 }
 
-export function renderTable(container: HTMLElement, source: string, path: string, actions: TableActions): TableView {
-  const table = parseTable(source, { name: path });
+/** `source` is delimited text, or a table already read (a worksheet). */
+export function renderTable(container: HTMLElement, source: string | Table, path: string, actions: TableActions): TableView {
+  const table = typeof source === "string" ? parseTable(source, { name: path }) : source;
   const state = remembered.get(path) ?? { filter: "", sort: null };
   remembered.set(path, state);
   let shown = viewRows(table, state);
@@ -154,9 +155,10 @@ export function renderTable(container: HTMLElement, source: string, path: string
 
   const note = document.createElement("p");
   note.className = "media-note";
-  const notes = [`${table.header ? "First row is the header" : "No header row; columns are lettered"} · ${delimiterName(table.delimiter)}-separated`];
+  const notes = [table.header ? "First row is the header" : "No header row; columns are lettered"];
+  if (typeof source === "string") notes[0] += ` · ${delimiterName(table.delimiter)}-separated`;
   if (table.ragged) notes.push(`${table.ragged.toLocaleString()} row${table.ragged === 1 ? " has" : "s have"} a different number of fields than the header`);
-  note.textContent = `${notes.join(" · ")}. Click a row to see it whole; Edit changes the text.`;
+  note.textContent = `${notes.join(" · ")}. Click a row to see it whole; Edit changes ${typeof source === "string" ? "the text" : "the cells"}.`;
 
   container.append(tools, scroller, more, note);
 

@@ -6,70 +6,8 @@
  * text is recovered as readable runs: enough to summarize, with some stray fragments.
  */
 
-/** The most text one archive may inflate to, so a zip bomb stops early. */
-const MAX_INFLATED = 64 * 1024 * 1024;
-
-type Entry = { name: string; method: number; size: number; offset: number };
-
-function entries(bytes: Uint8Array): Map<string, Entry> {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let end = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65_557); i--) {
-    if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
-  }
-  if (end < 0) throw new Error("not a zip archive");
-  const found = new Map<string, Entry>();
-  let at = view.getUint32(end + 16, true);
-  const count = view.getUint16(end + 10, true);
-  for (let n = 0; n < count && at + 46 <= bytes.length && view.getUint32(at, true) === 0x02014b50; n++) {
-    const nameLength = view.getUint16(at + 28, true);
-    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
-    found.set(name, { name, method: view.getUint16(at + 10, true), size: view.getUint32(at + 20, true), offset: view.getUint32(at + 42, true) });
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
-  }
-  return found;
-}
-
-/** A zip archive's files, read on demand as UTF-8 text. */
-export class Zip {
-  private files: Map<string, Entry>;
-  private inflated = 0;
-  constructor(private bytes: Uint8Array) { this.files = entries(bytes); }
-
-  names(): string[] { return [...this.files.keys()]; }
-
-  async text(name: string): Promise<string | undefined> {
-    const entry = this.files.get(name);
-    if (!entry) return undefined;
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength);
-    if (view.getUint32(entry.offset, true) !== 0x04034b50) return undefined;
-    const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
-    const packed = this.bytes.subarray(start, start + entry.size);
-    if (entry.method === 0) return new TextDecoder().decode(packed);
-    if (entry.method !== 8) return undefined;
-    const reader = new Blob([packed as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-    const chunks: Uint8Array[] = [];
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      this.inflated += value.length;
-      if (this.inflated > MAX_INFLATED) { await reader.cancel(); throw new Error("the archive inflates past 64 MB"); }
-      chunks.push(value);
-    }
-    return new TextDecoder().decode(await new Blob(chunks as Uint8Array<ArrayBuffer>[]).arrayBuffer());
-  }
-}
-
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
-export function decodeEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
-    if (code[0] === "#") {
-      const value = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
-      return Number.isFinite(value) && value > 0 && value < 0x110000 ? String.fromCodePoint(value) : whole;
-    }
-    return ENTITIES[code.toLowerCase()] ?? whole;
-  });
-}
+import { decodeEntities, Zip } from "../src/zip.ts";
+export { decodeEntities, Zip };
 
 /** XML (or XHTML) to plain text: the given closing tags break lines, everything else is dropped. */
 function words(xml: string, rules: [RegExp, string][]): string {

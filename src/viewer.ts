@@ -10,6 +10,7 @@
  * draws it): a cell cursor, sort by column, a row filter, a row sheet and column
  * statistics, the way tabiew does it. Editing it is the same raw editor.
  */
+import { isWorkbookName, readWorkbook, sheetTable } from "./xlsx.ts";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { createApp, stringWidth, type Container, type Theme } from "@profullstack/hqtui";
@@ -143,6 +144,8 @@ export async function run(options: ViewerOptions): Promise<void> {
   let gridPage = 10;
   /** Show the table's text rather than the grid. */
   let rawTable = false;
+  /** The workbook open, its sheets as tables, and the one shown. */
+  let book: { path: string; sheets: { name: string; table: Table }[]; shown: number } | null = null;
   /** The cursor row as a sheet, or the cursor column's statistics. */
   let sheet = false;
   let stats = false;
@@ -181,7 +184,9 @@ export async function run(options: ViewerOptions): Promise<void> {
         message = `${basename(path)} is ${(info.size / 1024 / 1024).toFixed(1)} MB — too large to render`;
         return;
       }
-      buffer = createEditor(readFileSync(path, "utf8"));
+      book = null;
+      const workbook = isWorkbookName(path);
+      buffer = createEditor(workbook ? "" : readFileSync(path, "utf8"));
       openPath = path;
       doc = null;
       grid = null;
@@ -196,7 +201,15 @@ export async function run(options: ViewerOptions): Promise<void> {
       editTop = 0;
       editLeft = 0;
       mode = "read";
-      message = "";
+      message = workbook ? `Opening ${basename(path)}…` : "";
+      if (workbook) {
+        void readWorkbook(readFileSync(path)).then((read) => {
+          if (openPath !== path) return;
+          const sheets = read.sheets.filter((sheet) => !sheet.hidden || read.sheets.every((other) => other.hidden));
+          book = { path, sheets: sheets.map((sheet) => ({ name: sheet.name, table: sheetTable(sheet, read) })), shown: 0 };
+          message = "";
+        }).catch((error) => { if (openPath === path) message = error instanceof Error ? error.message : String(error); }).finally(() => app.invalidate());
+      }
     } catch (error) {
       message = `Cannot read ${basename(path)}: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -228,6 +241,10 @@ export async function run(options: ViewerOptions): Promise<void> {
       message = "Read-only: started with --read-only.";
       return;
     }
+    if (isWorkbookName(openPath)) {
+      message = "Edit a workbook at readm3.com/viewer, in the desktop app, or in the terminal with sk33p.";
+      return;
+    }
     mode = "edit";
     pane = "view";
     breakRun(buffer);
@@ -236,9 +253,14 @@ export async function run(options: ViewerOptions): Promise<void> {
   const maxScroll = (): number => Math.max(0, (doc?.lines.length ?? 0) - viewport.h);
 
   /** Whether the open file is drawn as a grid right now. */
-  const tableMode = (): boolean => !!openPath && isTableName(openPath) && !rawTable && mode === "read";
+  const tableMode = (): boolean => !!openPath && (isWorkbookName(openPath) ? !!book : isTableName(openPath)) && !rawTable && mode === "read";
 
   const currentTable = (): Table | null => {
+    if (book && openPath === book.path) {
+      const { name, table } = book.sheets[book.shown]!;
+      if (grid?.table !== table) { grid = { stamp, path: `${openPath}/${name}`, table }; gridKey = ""; }
+      return table;
+    }
     if (!openPath || !buffer || !isTableName(openPath)) return null;
     if (!grid || grid.stamp !== stamp || grid.path !== openPath) {
       grid = { stamp, path: openPath, table: parseTable(bufferText(buffer), { name: openPath }) };
@@ -247,11 +269,23 @@ export async function run(options: ViewerOptions): Promise<void> {
     return grid.table;
   };
 
+  /** The next or previous sheet of a workbook being read; false when that is not what is on screen. */
+  const turnSheet = (by: number): boolean => {
+    if (!book || pane !== "view" || !tableMode() || book.sheets.length < 2) return false;
+    book.shown = (book.shown + by + book.sheets.length) % book.sheets.length;
+    rowFilter = "";
+    sort = null;
+    cursor = { row: 0, col: 0 };
+    gridOffset = { row: 0, col: 0 };
+    app.invalidate();
+    return true;
+  };
+
   /** The rows shown, recomputed only when the text, the filter or the sort changed. */
   const shownRows = (): number[] => {
     const table = currentTable();
     if (!table) return [];
-    const key = JSON.stringify([grid?.stamp, openPath, rowFilter, sort]);
+    const key = JSON.stringify([grid?.stamp, grid?.path, rowFilter, sort]);
     if (key !== gridKey) {
       gridRows = viewRows(table, { filter: rowFilter, sort });
       gridKey = key;
@@ -603,10 +637,12 @@ export async function run(options: ViewerOptions): Promise<void> {
         app.invalidate();
         return;
       case "[":
+        if (turnSheet(-1)) return;
         sidebar = clamp(sidebar - 2, 16, Math.max(16, app.width - 24));
         app.invalidate();
         return;
       case "]":
+        if (turnSheet(1)) return;
         sidebar = clamp(sidebar + 2, 16, Math.max(16, app.width - 24));
         app.invalidate();
         return;
@@ -749,7 +785,7 @@ export async function run(options: ViewerOptions): Promise<void> {
             else if (selected >= treeOffset + capacity) treeOffset = selected - capacity + 1;
             treeOffset = clamp(treeOffset, 0, Math.max(0, flat.length - capacity));
             if (flat.length === 0) {
-              p.text(filter ? "No match." : "No markdown or CSV here.", { fg: theme.muted });
+              p.text(filter ? "No match." : "No markdown, CSV or Excel here.", { fg: theme.muted });
               return;
             }
             p.list({
@@ -796,7 +832,7 @@ export async function run(options: ViewerOptions): Promise<void> {
               ? editing
                 ? "EDIT"
                 : table
-                  ? `${rows.length === table.rows.length ? "" : `${rows.length.toLocaleString()} of `}${table.rows.length.toLocaleString()} rows · ${table.columns.length} cols · ${delimiterName(table.delimiter)}`
+                  ? `${rows.length === table.rows.length ? "" : `${rows.length.toLocaleString()} of `}${table.rows.length.toLocaleString()} rows · ${table.columns.length} cols · ${book ? `${book.sheets[book.shown]!.name}${book.sheets.length > 1 ? ` (${book.shown + 1}/${book.sheets.length}, [ ] switch)` : ""}` : delimiterName(table.delimiter)}`
                   : `${percent}%`
               : undefined,
             footer:
@@ -1046,6 +1082,7 @@ export async function run(options: ViewerOptions): Promise<void> {
                     { label: "enter", value: "the row as a sheet" },
                     { label: "c", value: "column statistics" },
                     { label: "v", value: "grid / raw text" },
+                    { label: "[ ]", value: "sheet, in a workbook" },
                     { label: "e / i", value: "edit the file" },
                     { label: "esc", value: "clear the filter" },
                     { label: "tab", value: "switch pane" },

@@ -146,6 +146,7 @@ const BINARY_TYPES: Record<string, BinaryType> = {
   docx: { kind: "document", mime: `${OOXML}.wordprocessingml.document`, label: "Word document" },
   doc: { kind: "document", mime: "application/msword", label: "Word 97 document" },
   xlsx: { kind: "document", mime: `${OOXML}.spreadsheetml.sheet`, label: "Excel workbook" },
+  xlsm: { kind: "document", mime: "application/vnd.ms-excel.sheet.macroEnabled.12", label: "Excel workbook with macros" },
   xls: { kind: "document", mime: "application/vnd.ms-excel", label: "Excel 97 workbook" },
   pptx: { kind: "document", mime: `${OOXML}.presentationml.presentation`, label: "PowerPoint deck" },
   ppt: { kind: "document", mime: "application/vnd.ms-powerpoint", label: "PowerPoint 97 deck" },

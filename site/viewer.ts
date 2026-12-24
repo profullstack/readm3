@@ -15,6 +15,9 @@ import { renderCode, type CodeView } from "./code-view.ts";
 import { canPretty, pretty } from "../src/pretty.ts";
 import { renderTable } from "./table-view.ts";
 import { TABLE_LANGUAGE } from "../src/csv.ts";
+import { isWorkbookName } from "../src/xlsx.ts";
+import { WorkbookSession, type Engine } from "../src/workbook-session.ts";
+import { renderWorkbook } from "./workbook-view.ts";
 import type { SourceEditor } from "./code-editor.ts";
 import * as disk from "./disk.ts";
 import * as fileHistory from "./history.ts";
@@ -28,6 +31,7 @@ import { accepts, bytesOf, comparePaths, kindOf, MAX_FILE_BYTES, MAX_FILES, MAX_
 
 /** The starter workspace's content-addressed URL, defined by the build. */
 declare const __SEED_URL__: string;
+declare const __ENGINE_WASM__: string;
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const reader = element("reader");
 const content = element("document-content");
@@ -107,10 +111,10 @@ async function flushToDisk() {
   diskWritePath = "";
   const doc = workspace.documents.find((candidate) => candidate.path === path);
   const entry = diskEntries.get(path);
-  if (!doc || !entry || doc.blob || binaryType(path) || !unsavedOnDisk(doc)) return;
+  if (!doc || !entry || doc.blob || (binaryType(path) && !isWorkbookName(path)) || !unsavedOnDisk(doc)) return;
   const source = doc.source;
   try {
-    await disk.write(entry.handle, source);
+    await disk.write(entry.handle, binaryType(path) ? bytesOf(doc) : source);
     entry.saved = disk.fingerprint(source);
     if (doc.source === source) typed(path, false);
     void disk.storeEntries(diskEntries);
@@ -148,6 +152,10 @@ const isBinary = () => kind().kind === "binary";
 const isMarkdown = () => kind().kind === "markdown";
 /** A CSV or TSV: text like code (edited the same way), but read as a table. */
 const isTable = () => { const active = kind(); return active.kind === "code" && active.language.id === TABLE_LANGUAGE; };
+/** An Excel workbook: read as a grid with its charts, and edited cell by cell. */
+const isWorkbook = () => !pasteDocument?.file && isWorkbookName(workspace.active);
+/** The largest workbook edited here: a changed file is kept in the workspace, like any other edit. */
+const MAX_EDITED_WORKBOOK = Math.floor(4 * 1024 * 1024 * 3 / 4);
 /**
  * Signed in, the free tier has no file count and files up to 5 GB (src/blob-store.ts);
  * signed out, the workspace keeps its small local limits.
@@ -172,7 +180,7 @@ function applyKind() {
   element("summarize").hidden = (isLarge() && current.kind !== "binary") || (current.kind === "binary" && isPlayable(current.binary)) || !!pasteDocument?.file;
   element("file-mark").textContent = current.kind === "markdown" ? "M↓" : current.kind === "code" ? current.language.extensions[0]!.toUpperCase()
     : current.binary.kind === "document" ? workspace.active.split(".").at(-1)!.toUpperCase() : current.binary.label.split(" ")[0]!.toUpperCase();
-  element<HTMLButtonElement>("edit-mode").disabled = current.kind === "binary" || isLarge() || !!pasteDocument || (!!cloudDocument && !cloudDocument.canEdit);
+  element<HTMLButtonElement>("edit-mode").disabled = (isWorkbook() ? workbookSize() > MAX_EDITED_WORKBOOK : current.kind === "binary" || isLarge()) || !!pasteDocument || (!!cloudDocument && !cloudDocument.canEdit);
   if (!cloudDocument && !pasteDocument) element("history").hidden = current.kind === "binary" || isLarge();
   element("reload-disk").hidden = !!cloudDocument || !!pasteDocument;
   element("disk-direct").hidden = !!cloudDocument || !!pasteDocument || !disk.supported();
@@ -182,6 +190,8 @@ function applyKind() {
 function canEdit(): boolean {
   return !pasteDocument && !isBinary() && !isLarge() && (!cloudDocument || cloudDocument.canEdit);
 }
+
+const workbookSize = () => { const doc = current(); return doc.blob ? doc.blob.size : Math.floor(doc.source.length * 3 / 4); };
 
 function cloudControls() {
   element("sync-workspace").hidden = !!cloudDocument;
@@ -713,6 +723,28 @@ function mountPlayer(src: string, media: "audio" | "video", mime: string, mediaI
   playerFor = workspace.active;
 }
 
+/** What stands in for a file the browser cannot show. */
+function documentCard(blob: Blob, label: string, why: string) {
+  const card = document.createElement("div");
+  card.className = "media-card";
+  const title = document.createElement("strong");
+  title.textContent = current().path.split("/").at(-1)!;
+  const summarizeButton = document.createElement("button");
+  summarizeButton.type = "button";
+  summarizeButton.className = "primary-action";
+  summarizeButton.textContent = "Summarize with AI";
+  summarizeButton.onclick = summarize;
+  const downloadButton = document.createElement("button");
+  downloadButton.type = "button";
+  downloadButton.className = "ghost";
+  downloadButton.textContent = "Download";
+  downloadButton.onclick = download;
+  const line = document.createElement("p");
+  line.textContent = `${label} · ${formatBytes(blob.size)}. ${why} Summarize reads it for you, and Download opens it in your own app.`;
+  card.append(title, line, summarizeButton, " ", downloadButton);
+  mediaContent.replaceChildren(card);
+}
+
 function showMedia(blob: Blob, media: BinaryType["kind"], label: string) {
   content.hidden = true;
   codeContent.hidden = true;
@@ -722,6 +754,8 @@ function showMedia(blob: Blob, media: BinaryType["kind"], label: string) {
   if (mediaUrl) URL.revokeObjectURL(mediaUrl);
   mediaUrl = URL.createObjectURL(blob);
   mediaContent.replaceChildren();
+  mediaContent.classList.remove("workbook-view");
+  if (media === "document" && isWorkbook()) { void showWorkbook(blob, label); return; }
   if (media === "audio" || media === "video") {
     mountPlayer(mediaUrl, media, blob.type, current().path);
     const note = document.createElement("p");
@@ -730,27 +764,7 @@ function showMedia(blob: Blob, media: BinaryType["kind"], label: string) {
     mediaContent.append(note);
     return;
   }
-  if (media === "document") {
-    const card = document.createElement("div");
-    card.className = "media-card";
-    const title = document.createElement("strong");
-    title.textContent = current().path.split("/").at(-1)!;
-    const summarizeButton = document.createElement("button");
-    summarizeButton.type = "button";
-    summarizeButton.className = "primary-action";
-    summarizeButton.textContent = "Summarize with AI";
-    summarizeButton.onclick = summarize;
-    const downloadButton = document.createElement("button");
-    downloadButton.type = "button";
-    downloadButton.className = "ghost";
-    downloadButton.textContent = "Download";
-    downloadButton.onclick = download;
-    const line = document.createElement("p");
-    line.textContent = `${label} · ${formatBytes(blob.size)}. Browsers cannot show this file; Summarize reads it for you, and Download opens it in your own app.`;
-    card.append(title, line, summarizeButton, " ", downloadButton);
-    mediaContent.append(card);
-    return;
-  }
+  if (media === "document") { documentCard(blob, label, "Browsers cannot show this file."); return; }
   if (media === "image") {
     const image = document.createElement("img");
     image.src = mediaUrl;
@@ -772,6 +786,98 @@ function showMedia(blob: Blob, media: BinaryType["kind"], label: string) {
   link.textContent = "Open in a new tab";
   note.append(`${label}, shown by your browser. `, link, ", or Download to keep a copy.");
   mediaContent.append(note);
+}
+
+/** The workbook on screen, kept while its bytes are the ones it was read from, or the ones it last wrote. */
+let sheetSession: { path: string; bytes: string; session: WorkbookSession } | null = null;
+let sheetEditing = false;
+let sheetEngine: Promise<Engine> | undefined;
+/** What identifies the bytes shown now: a stored file's id, or the text of the base64. */
+const sheetBytes = (doc = current()) => doc.blob ? `blob:${doc.blob.id}` : doc.source;
+
+/** sk33p's engine, fetched the first time a workbook is edited; a new one each time, as each holds one workbook. */
+async function loadEngine(): Promise<Engine> {
+  const { loadEngine: load } = await import("@profullstack/sk33p-engine");
+  return load({ locateFile: () => __ENGINE_WASM__ });
+}
+
+async function showWorkbook(blob: Blob, label: string) {
+  const path = workspace.active;
+  const bytes = sheetBytes();
+  const still = () => workspace.active === path && sheetBytes() === bytes;
+  mediaContent.classList.add("workbook-view");
+  if (sheetSession?.path !== path || sheetSession.bytes !== bytes) {
+    const opening = document.createElement("p");
+    opening.className = "media-note";
+    opening.textContent = "Opening the workbook…";
+    mediaContent.replaceChildren(opening);
+    try {
+      const session = await WorkbookSession.open(new Uint8Array(await blob.arrayBuffer()));
+      if (!still()) return;
+      sheetSession = { path, bytes, session };
+    } catch (error) {
+      if (!still()) return;
+      sheetEditing = false;
+      mediaContent.classList.remove("workbook-view");
+      documentCard(blob, label, error instanceof Error ? error.message : "This workbook could not be opened.");
+      return;
+    }
+  }
+  const { session } = sheetSession!;
+  if (sheetEditing) {
+    try {
+      const engine = await (sheetEngine ??= loadEngine());
+      if (!still() || !sheetEditing) return;
+      sheetEngine = undefined;
+      session.startEditing(engine);
+    } catch (error) {
+      sheetEngine = undefined;
+      if (!still()) return;
+      sheetEditing = false;
+      applyMode();
+      notice(error instanceof Error && /1904/.test(error.message) ? error.message : "The spreadsheet engine could not load. Check your connection and try again.");
+    }
+  }
+  renderWorkbook(mediaContent, session, path, sheetEditing, {
+    copy: (text) => navigator.clipboard.writeText(text).then(() => notice("Copied the rows shown as CSV."), () => notice("The browser refused clipboard access. Use Download view instead.")),
+    save: (text, name) => saveBlob(new Blob([text], { type: "text/csv;charset=utf-8" }), name),
+    notice,
+    done: () => setMode(false),
+    changed: () => { void keepWorkbook(path); },
+  });
+  progress();
+}
+
+/** Writes the edited workbook into the workspace, one save at a time; the last change always gets one. */
+let keeping: Promise<void> | null = null;
+let keepAgain = false;
+function keepWorkbook(path: string): Promise<void> {
+  if (keeping) { keepAgain = true; return keeping; }
+  return keeping = (async () => {
+    try {
+      do {
+        keepAgain = false;
+        const held = sheetSession;
+        const doc = workspace.documents.find((candidate) => candidate.path === path);
+        if (!doc || held?.path !== path) return;
+        // Another copy arrived meanwhile (disk, sync): that one stands, and these edits were to the old one.
+        if (sheetBytes(doc) !== held.bytes) return;
+        const source = toBase64(await held.session.save());
+        if (sheetBytes(doc) !== held.bytes) return;
+        if (source.length > MAX_FILE_BYTES) { notice("This workbook has grown past 3 MB, the most edited here. Undo the last change, or download it."); return; }
+        // A file read straight from disk becomes an ordinary edited file, written back the same way as text.
+        if (doc.blob) { void stored.forget(doc.blob); delete doc.blob; }
+        doc.source = source;
+        held.bytes = source;
+        if (workspace.active === path) previousRender = JSON.stringify(["media", path, source.length]);
+        if (diskEntries.has(path)) { typed(path); writeThrough(path); }
+        if (workspace.active === path) { documentInfo(); markUnsaved(); }
+        changed();
+      } while (keepAgain);
+    } catch (error) {
+      notice(`${error instanceof Error ? error.message : "The workbook could not be saved."} Your changes are still on screen.`);
+    } finally { keeping = null; }
+  })();
 }
 
 /**
@@ -959,16 +1065,32 @@ async function showEditor(focus: boolean, atEnd: boolean) {
   progress();
 }
 
+function applyMode() {
+  const edit = editing || sheetEditing;
+  element("read-mode").setAttribute("aria-pressed", String(!edit));
+  element("edit-mode").setAttribute("aria-pressed", String(edit));
+}
+
 function setMode(edit: boolean, focus = true, atEnd = false) {
   if (edit && cloudDocument && !cloudDocument.canEdit) { notice("You have view-only access to this document."); return; }
   if (edit && pasteDocument) { notice("A private link is read-only. Copy or download the file to edit it."); return; }
+  if (isWorkbook()) {
+    if (edit && workbookSize() > MAX_EDITED_WORKBOOK) { notice("A workbook over 3 MB opens read-only. Download it to change it elsewhere."); return; }
+    if (editing) { editing = false; editor.hidden = true; reader.hidden = false; }
+    sheetEditing = edit;
+    applyMode();
+    previousRender = "";
+    renderDocument();
+    if (focus && !edit) reader.focus();
+    return;
+  }
+  sheetEditing = false;
   if (edit && isBinary()) { notice("Only text is edited here. Download this file to change it elsewhere."); return; }
   if (edit && isLarge()) { notice("A file over 4 MB opens read-only. Download it to change it elsewhere."); return; }
   editing = edit;
   editor.hidden = !edit;
   reader.hidden = edit;
-  element("read-mode").setAttribute("aria-pressed", String(!edit));
-  element("edit-mode").setAttribute("aria-pressed", String(edit));
+  applyMode();
   if (edit) void showEditor(focus, atEnd);
   else {
     renderDocument();
@@ -1785,6 +1907,7 @@ async function openFromDisk(folder: boolean) {
  * browser cannot write files at all.
  */
 async function saveFile(saveAs = false) {
+  if (keeping) await keeping;
   if (cloudDocument) { await saveCloud(); return; }
   if (pasteDocument || !disk.supported() || current().blob) { download(); return; }
   const doc = current();
@@ -2006,7 +2129,7 @@ function onKey(event: KeyboardEvent) {
   if (event.key === "/") {
     event.preventDefault();
     // Reading a table, `/` filters its rows, as in the terminal reader.
-    const rows = !editing && isTable() ? codeContent.querySelector<HTMLInputElement>(".table-filter") : null;
+    const rows = isWorkbook() && !sheetEditing ? mediaContent.querySelector<HTMLInputElement>(".table-filter") : !editing && isTable() ? codeContent.querySelector<HTMLInputElement>(".table-filter") : null;
     if (rows) { rows.focus(); return; }
     setFilesOpen(true); filter.focus(); return;
   }

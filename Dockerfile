@@ -27,7 +27,7 @@ COPY --from=builder --chown=bun:bun /app/package.json ./package.json
 # pastes needs code.ts (language detection; its one dependency, highlight.js, is in node_modules),
 # and billing needs diff.ts (the AI summary is asked about the changed lines). World-readable
 # pages (server/public-files.ts) render Markdown with markdown.ts and site/html.ts.
-COPY --from=builder --chown=bun:bun /app/src/sync-schema.ts /app/src/flavors.ts /app/src/emoji.ts /app/src/code.ts /app/src/csv.ts /app/src/diff.ts /app/src/sensitive.ts /app/src/sync-crypto.ts /app/src/blob-store.ts /app/src/markdown.ts /app/src/safe-next.ts /app/src/pretty.ts ./src/
+COPY --from=builder --chown=bun:bun /app/src/sync-schema.ts /app/src/flavors.ts /app/src/emoji.ts /app/src/code.ts /app/src/csv.ts /app/src/zip.ts /app/src/xlsx.ts /app/src/diff.ts /app/src/sensitive.ts /app/src/sync-crypto.ts /app/src/blob-store.ts /app/src/markdown.ts /app/src/safe-next.ts /app/src/pretty.ts ./src/
 COPY --from=builder --chown=bun:bun /app/site/html.ts ./site/html.ts
 COPY --from=deps --chown=bun:bun /app/node_modules ./node_modules
 RUN mkdir -p /data && chown bun:bun /data
