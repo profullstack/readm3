@@ -263,7 +263,7 @@ export class CoinPay {
   }
   private insertIdentity(userId: string, info: UserInfo) {
     this.store.run(
-      "INSERT INTO user_identities VALUES (?,?,?,?,?,?,?)",
+      "INSERT INTO user_identities (id,userId,provider,providerUserId,email,createdAt,lastUsedAt) VALUES (?,?,?,?,?,?,?)",
       id(),
       userId,
       PROVIDER,

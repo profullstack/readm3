@@ -148,3 +148,24 @@ test("Summarize: a signed-in reader gets a free AI summary of the open document,
   await expect(dialog.locator(".summary-text")).toContainText("Budget: $4,200 & rising");
   await expect(dialog.locator(".history-account")).toContainText("Free · 6 of 10");
 });
+
+test("Ask AI turns a pasted table into an Excel file to download", async ({ page, request }) => {
+  const email = `xlsx-${Date.now()}@example.com`;
+  await page.goto("/account");
+  await page.getByLabel("Email address").fill(email);
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await expect(page.getByRole("heading", { name: "Check your inbox." })).toBeVisible();
+  const mail = await (await request.get(`http://127.0.0.1:4322/test/mail?email=${email}`)).json();
+  await page.goto(mail[0].url);
+  await page.getByRole("button", { name: "Verify email & sign in" }).click();
+  await expect(page.getByText("Email verified", { exact: true })).toBeVisible();
+  await page.goto("/talk");
+  await page.getByRole("dialog", { name: "Encrypt your synced files" }).getByRole("button", { name: "Close dialog" }).click();
+  const dialog = page.locator(".ask-dialog");
+  await dialog.getByLabel("Your question").fill("make an xlsx with charts\n\n[ top earners ]\n#\tOperator\tJobs\tEarned\n1\tnode a\t86,715\t$82.38\n2\tnode b\t59\t$0.08");
+  await dialog.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(dialog).toContainText("Charts: Jobs by Operator; Earned by Operator.");
+  const [download] = await Promise.all([page.waitForEvent("download"), dialog.getByRole("button", { name: "Download top-earners.xlsx" }).click()]);
+  expect(download.suggestedFilename()).toBe("top-earners.xlsx");
+  await page.screenshot({ path: "test-results/ask-xlsx.png" });
+});

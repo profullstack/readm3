@@ -487,11 +487,19 @@ expires). Only the changed lines are sent, never the whole file. Each summary is
 at a multiple of what the model call cost; the multiple is a two-arm price experiment
 (2x or 4x), assigned once per account. A refused or failed call is not charged.
 
+**Ask AI** ([readm3.com/talk](https://readm3.com/talk), or the toolbar) answers questions about a file,
+a folder or the workspace on c0mpute. Past 40,000 characters it reads the parts closest to the
+question and says so. Ask for a spreadsheet or charts (`make an xlsx with charts`) with a table
+pasted in, or about a CSV or a Markdown table, and the answer is an Excel file: typed columns
+under a header row, with native Excel charts beside them. That file is made without a model, so
+it is free and uses none of the day's questions. Over the API it is `file { name, mime, data }`
+(base64) in the reply to `POST /api/v1/ask`.
+
 **Summarize** (toolbar, or `File: Summarize with AI` in the palette) does the same for
 the whole open document: a short abstract and its key points. Signed in, the first
 **10 documents a week are free** (Monday 00:00 UTC to the next); after that each one is
 charged from the balance like a change summary. Free summaries carry no price arm, so
-the experiment counts only paid ones. Up to 400 KB of text; the first 60,000
+the experiment counts only paid ones. Up to 400 KB of text; the first 38,000
 characters are sent. Every summary is **kept for the account**, keyed by exactly what
 the model was given: the same document (or the same change) asked for again, on any
 device or after a reload, is answered from that copy with no model call, no charge and
@@ -530,7 +538,7 @@ It works on every kind of file, not just text:
 | `POST /api/v1/billing/coinpay/webhook` | CoinPay's signed webhook (`t=…,v1=` HMAC-SHA256) |
 
 Server configuration: `C0MPUTE_API_KEY` turns text summaries on (`C0MPUTE_DISABLED=1` skips
-it), for prompts up to 16,000 characters. `ANTHROPIC_API_KEY` (`READM3_SUMMARY_MODEL`,
+it), for prompts up to 40,000 characters. `ANTHROPIC_API_KEY` (`READM3_SUMMARY_MODEL`,
 default `claude-opus-5-5`, run at low effort) and then `OPENAI_API_KEY`
 (`READM3_OPENAI_MODEL`, default `gpt-5.2`) are the fallbacks, and the only readers of PDFs,
 images and longer prompts; any one alone works.

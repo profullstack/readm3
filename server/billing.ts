@@ -27,6 +27,7 @@ import { diffLines, type Diff } from "../src/diff.ts";
 import { binaryType } from "../src/code.ts";
 import { documentText, extractable } from "./extract.ts";
 import { HttpError, id, now, type Store, type User } from "./store.ts";
+import { chooseTables, findTables, wantsWorkbook, workbookAnswer } from "./workbook.ts";
 
 export const BILLING_SCHEMA = `
   CREATE TABLE IF NOT EXISTS billing_ledger (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN ('topup','charge','refund')), amountMicros INTEGER NOT NULL, ref TEXT UNIQUE, arm TEXT, detail TEXT NOT NULL DEFAULT '', createdAt TEXT NOT NULL);
@@ -74,9 +75,11 @@ export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 3_750_000;
 /** Images the models read as they are; the editor converts any other kind to PNG first. */
 export const MODEL_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const MAX_PROMPT_CHARS = 60_000;
 const MAX_OUTPUT_TOKENS = 2_000;
-const C0MPUTE_MAX_PROMPT_CHARS = 16_000;
+/** What c0mpute reads in one call; a node read 40,000 characters and answered in a minute (measured 2026-12-24). */
+export const C0MPUTE_MAX_PROMPT_CHARS = 40_000;
+/** A document or a diff in a summary, leaving room for its heading, so c0mpute can always take it. */
+const MAX_PROMPT_CHARS = 38_000;
 const C0MPUTE_MAX_OUTPUT_TOKENS = 450;
 const C0MPUTE_TIMEOUT_MS = 270_000;
 
@@ -167,7 +170,7 @@ export function openaiSummarizer(apiKey: string, model: string, fetchImpl: typeo
 
 /**
  * The same call on c0mpute, for what a peer node can finish inside nginx's 300 s read
- * timeout: it writes about 2 tokens a second. An attachment or a longer prompt throws, so
+ * timeout: it writes about 2 tokens a second. Callers cut their text to fit. An attachment or a longer prompt throws, so
  * the fallback chain takes it.
  */
 export function c0mputeSummarizer(provider: Pick<C0mputeProvider, "generate">): Summarize {
@@ -225,6 +228,44 @@ export function askPrompt(files: { path: string; text: string }[], history: { qu
   for (const turn of history) parts.push(`Earlier question: ${turn.question}\nYour answer: ${turn.answer}\n`);
   parts.push(`Question: ${question}`);
   return parts.join("\n");
+}
+
+/** Added to ASK_SYSTEM when a spreadsheet is wanted and nothing sent holds a table to make it from. */
+const TABLE_SYSTEM = `
+The person wants a spreadsheet. Answer with one Markdown table of the data that answers them: a header row, then one row per item, each number alone in its cell. Take every value from the files; if they do not hold the data, say so and write no table.`;
+
+const EXCERPT_CHARS = 1_000;
+const PARTIAL = "(These files are longer than one question can read, so this comes from the parts closest to your question. Ask about one file or a smaller folder for a full reading.)";
+
+/**
+ * The same question cut to what c0mpute reads: the pieces of the files that share the
+ * most, and the rarest, words with the question, in their own order, and the last turn.
+ */
+export function excerptPrompt(files: { path: string; text: string }[], history: { question: string; answer: string }[], question: string, budget = C0MPUTE_MAX_PROMPT_CHARS): string {
+  const pieces: { file: number; path: string; text: string; words: Set<string>; score: number }[] = [];
+  const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+  for (const [file, { path, text }] of files.entries()) {
+    for (let at = 0; at < text.length;) {
+      const line = text.lastIndexOf("\n", at + EXCERPT_CHARS);
+      const end = at + EXCERPT_CHARS >= text.length ? text.length : line > at ? line + 1 : at + EXCERPT_CHARS;
+      const piece = text.slice(at, end);
+      pieces.push({ file, path, text: piece, words: wordsOf(`${path} ${piece}`), score: 0 });
+      at = end;
+    }
+  }
+  const last = history.slice(-1).map((turn) => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_500) }));
+  for (const word of wordsOf(question)) {
+    const holding = pieces.filter((piece) => piece.words.has(word));
+    for (const piece of holding) piece.score += Math.log(1 + pieces.length / holding.length);
+  }
+  const kept = new Set<(typeof pieces)[number]>();
+  let room = budget - askPrompt([], last, question).length - 200;
+  for (const piece of [...pieces].sort((a, b) => b.score - a.score)) {
+    const size = piece.text.length + piece.path.length + 20;
+    if (size <= room) { kept.add(piece); room -= size; }
+  }
+  const parts = pieces.filter((piece) => kept.has(piece)).map(({ path, text }) => ({ path, text }));
+  return `(Excerpts: the files are longer than this.)\n${askPrompt(parts, last, question)}`;
 }
 
 /**
@@ -294,13 +335,18 @@ export class Billing {
    * Ask AI: a question about the person's files (text they send: one file, a folder, or
    * the workspace), with the conversation so far. Free while today's allowance lasts,
    * then from the balance at the arm's price; admins are never charged.
+   *
+   * Asked for a spreadsheet or a chart, it answers with an Excel file made from the
+   * tables in the question or the files (server/workbook.ts): no model, no charge, no
+   * free question used. Only when there is no table does a model write one first.
    */
   async ask(user: User, args: Record<string, unknown>) {
     if (!this.summarize) throw new HttpError(503, "Ask AI is not configured on this server.");
     const question = typeof args.question === "string" ? args.question.trim() : "";
     if (!question) throw new HttpError(400, "Ask a question.");
     if (question.length > MAX_QUESTION_CHARS) throw new HttpError(413, `A question may be up to ${MAX_QUESTION_CHARS.toLocaleString("en-US")} characters.`);
-    if (!Array.isArray(args.files) || !args.files.length) throw new HttpError(400, "files must list the files to ask about.");
+    const workbook = wantsWorkbook(question);
+    if (!Array.isArray(args.files) || (!args.files.length && !(workbook && findTables(question).length))) throw new HttpError(400, "files must list the files to ask about.");
     if (args.files.length > MAX_ASK_FILES) throw new HttpError(413, `Ask about up to ${MAX_ASK_FILES} files at once.`);
     let total = 0;
     const files = args.files.map((file) => {
@@ -315,16 +361,28 @@ export class Billing {
       return { question: typeof q === "string" ? q.slice(0, MAX_QUESTION_CHARS) : "", answer: typeof a === "string" ? a.slice(0, 16_000) : "" };
     }).filter((turn) => turn.question && turn.answer);
     const skipped = Number.isSafeInteger(args.skipped) && Number(args.skipped) > 0 ? Number(args.skipped) : 0;
-    const text = askPrompt(files, history, question, skipped);
+    const exempt = this.exempt(user.id);
+    if (workbook) {
+      const tables = chooseTables(question, files, history);
+      if (tables.length) {
+        const made = workbookAnswer(tables, question);
+        const summaryId = this.keep(user.id, createHash("sha256").update(`question\0${id()}`).digest("hex"), "question", made.file.name, made.answer, "none");
+        return { ...made, summaryId, listen: !!this.speak, model: "none", chargedMicros: 0, free: true, exempt, freeQuestions: this.freeQuestions(user.id), balanceMicros: this.balance(user.id) };
+      }
+    }
+    const system = workbook ? ASK_SYSTEM + TABLE_SYSTEM : ASK_SYSTEM;
+    // c0mpute answers first, so the question is cut to what it reads instead of skipping it.
+    const whole = askPrompt(files, history, question, skipped);
+    const partial = whole.length > C0MPUTE_MAX_PROMPT_CHARS;
+    const text = partial ? excerptPrompt(files, history, question) : whole;
 
     const arm = this.arm(user);
-    const exempt = this.exempt(user.id);
     const free = !exempt && this.freeQuestions(user.id).left > 0;
-    const estimate = this.estimate(arm, text, ASK_SYSTEM);
+    const estimate = this.estimate(arm, text, system);
     if (!exempt && !free && this.balance(user.id) < estimate) {
       throw new HttpError(402, `Today's ${this.freeQuestionsPerDay} free questions are used. Not enough balance for another (about $${(estimate / 1e6).toFixed(4)}). Top up to continue, or come back tomorrow.`);
     }
-    const result = await this.call(user, ASK_SYSTEM, text, "answer");
+    const result = await this.call(user, system, text, "answer");
     const model = result.model ?? this.model;
     const cost = costMicros(model, result.usage);
     const charged = free || exempt ? 0 : priceMicros(cost, arm);
@@ -333,9 +391,12 @@ export class Billing {
       id(), user.id, "charge", -charged, `${free ? "free-question" : "question"}:${id()}`, free || exempt ? null : arm,
       JSON.stringify({ kind: "question", files: files.length, model, costMicros: cost, input: result.usage.input_tokens, output: result.usage.output_tokens }), now(),
     );
+    const written = workbook ? findTables(result.text) : [];
+    const made = written.length ? workbookAnswer(written, question) : null;
+    const answer = [made?.answer, result.text, partial && PARTIAL].filter(Boolean).join("\n\n");
     // Kept like a summary, so Listen reads it aloud through the same route (summaries/<id>/speech).
-    const summaryId = this.keep(user.id, createHash("sha256").update(`question\0${id()}`).digest("hex"), "question", files.length === 1 ? files[0]!.path : `${files.length} files`, result.text, model);
-    return { answer: result.text, summaryId, listen: !!this.speak, model, chargedMicros: charged, free, exempt, freeQuestions: this.freeQuestions(user.id), balanceMicros: this.balance(user.id) };
+    const summaryId = this.keep(user.id, createHash("sha256").update(`question\0${id()}`).digest("hex"), "question", files.length === 1 ? files[0]!.path : `${files.length} files`, answer, model);
+    return { answer, ...made && { file: made.file }, partial, summaryId, listen: !!this.speak, model, chargedMicros: charged, free, exempt, freeQuestions: this.freeQuestions(user.id), balanceMicros: this.balance(user.id) };
   }
 
   /** One model call at a time per account (two cannot spend one balance); a failure or a refusal is never charged. */
