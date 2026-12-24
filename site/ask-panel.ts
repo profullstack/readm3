@@ -2,12 +2,16 @@ import { ApiError, request } from "./cloud.ts";
 import { dollars, el } from "./history-panel.ts";
 import { aiDialog, listenControl, signInLine, topUpButton } from "./ai-dialog.ts";
 import { binaryType } from "../src/code.ts";
+import { toDelimited } from "../src/csv.ts";
+import { isWorkbookName, readWorkbook, sheetTable } from "../src/xlsx.ts";
+import * as stored from "./blobs.ts";
+import { bytesOf } from "./workspace.ts";
 import type { Document } from "./workspace.ts";
 
 /**
  * Ask AI (readm3.com/talk): a conversation with the model about your own files, the open
- * one, a folder it is in, or the whole workspace. Only text goes (a PDF, an image or a
- * file stored apart is left out and counted), up to 400 KB of it per question. Signed in,
+ * one, a folder it is in, or the whole workspace. Only text goes, an Excel workbook as one
+ * CSV per sheet (a PDF, an image or a file stored apart is left out and counted), up to 400 KB of it per question. Signed in,
  * the first 10 questions each day are free (server/billing.ts FREE_QUESTIONS_PER_DAY),
  * then each is paid from the prepaid balance; admins are never charged. Every answer can
  * be read aloud with Listen, like a summary (site/ai-dialog.ts).
@@ -29,14 +33,40 @@ function folders(path: string): string[] {
   return parts.map((_, i) => parts.slice(0, parts.length - i).join("/"));
 }
 
+/** What a workbook says, as a CSV for each sheet; read once for each version of the file. */
+const sheets = new WeakMap<Document, { bytes: string; files: { path: string; text: string }[] }>();
+const versionOf = (doc: Document) => doc.blob?.id ?? doc.source;
+async function readSheets(documents: Document[]): Promise<void> {
+  // A question carries 400 KB; the first workbooks fill that.
+  for (const doc of documents.filter((candidate) => isWorkbookName(candidate.path)).slice(0, 20)) {
+    if (sheets.get(doc)?.bytes === versionOf(doc) || (doc.blob?.size ?? 0) > 3 * 1024 * 1024) continue;
+    const bytes = versionOf(doc);
+    try {
+      const workbook = await readWorkbook(doc.blob ? new Uint8Array(await (await stored.bytes(doc.blob)).arrayBuffer()) : bytesOf(doc));
+      sheets.set(doc, { bytes, files: workbook.sheets.filter((sheet) => !sheet.hidden && sheet.rows.size).map((sheet) => {
+        const table = sheetTable(sheet, workbook);
+        return { path: `${doc.path}/${sheet.name}.csv`, text: toDelimited(table, table.rows.map((_, i) => i)) };
+      }) });
+    } catch { sheets.set(doc, { bytes, files: [] }); }
+  }
+}
+
+interface Scope { file?: string; folder?: string }
+const inScope = (documents: Document[], scope: Scope) => documents.filter((doc) => scope.file !== undefined ? doc.path === scope.file
+  : !scope.folder || doc.path.startsWith(`${scope.folder}/`));
+
 /** The text files under a scope ("" = everything), as much as one question carries. */
-export function gather(documents: Document[], scope: { file?: string; folder?: string }) {
-  const chosen = documents.filter((doc) => scope.file !== undefined ? doc.path === scope.file
-    : !scope.folder || doc.path.startsWith(`${scope.folder}/`));
+export function gather(documents: Document[], scope: Scope) {
+  const chosen = inScope(documents, scope);
   const files: { path: string; text: string }[] = [];
   let size = 0;
   let skipped = 0;
   for (const doc of chosen) {
+    const read = sheets.get(doc);
+    if (read?.bytes === versionOf(doc) && read.files.length) {
+      for (const sheet of read.files) { if (files.length >= MAX_FILES || size + sheet.text.length > MAX_TEXT) { skipped++; continue; } files.push(sheet); size += sheet.text.length; }
+      continue;
+    }
     if (doc.blob || binaryType(doc.path) || !doc.source.trim() || files.length >= MAX_FILES || size + doc.source.length > MAX_TEXT) { skipped++; continue; }
     files.push({ path: doc.path, text: doc.source });
     size += doc.source.length;
@@ -94,7 +124,10 @@ export async function showAsk(documents: () => Document[], active: string, topUp
     return block;
   };
   const say = (message: string) => log.replaceChildren(el("p", "history-empty", message));
-  const describe = () => {
+  const describe = async () => {
+    const chosen = select.value;
+    await readSheets(inScope(documents(), scopes[Number(chosen)]!.scope));
+    if (select.value !== chosen) return;
     const { files, skipped } = gather(documents(), scopes[Number(select.value)]!.scope);
     const past = turns.get(Number(select.value)) ?? [];
     log.replaceChildren();
@@ -103,7 +136,7 @@ export async function showAsk(documents: () => Document[], active: string, topUp
       ? `${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"} will be read${skipped ? ` (${skipped.toLocaleString()} left out: not text, too large, or past 400 KB)` : ""}. Ask anything about ${files.length === 1 ? "it" : "them"}.`
       : "There is no text to ask about here. Pick a folder or the whole workspace.");
   };
-  select.onchange = () => { describe(); input.focus(); };
+  select.onchange = () => { void describe(); input.focus(); };
   input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
 
   say("Loading…");
@@ -116,7 +149,7 @@ export async function showAsk(documents: () => Document[], active: string, topUp
   }
   if (!billing.enabled) { say("Ask AI is not available on this server yet."); form.hidden = true; return; }
   account.textContent = billing.exempt ? "Admin, no charges" : billing.freeQuestions ? freeLine(billing.freeQuestions) : "";
-  describe();
+  await describe();
   input.focus();
 
   form.onsubmit = async (event) => {
@@ -124,6 +157,7 @@ export async function showAsk(documents: () => Document[], active: string, topUp
     const question = input.value.trim();
     if (!question || submit.disabled) return;
     const index = Number(select.value);
+    await readSheets(inScope(documents(), scopes[index]!.scope));
     const { files, skipped } = gather(documents(), scopes[index]!.scope);
     // A table pasted into the question needs no file.
     if (!files.length && !/[\t|,;]/.test(question)) { say("There is no text to ask about here. Pick a folder or the whole workspace."); return; }

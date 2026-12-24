@@ -15,6 +15,7 @@ import {
   type ColorDepth,
   type Theme,
 } from "@profullstack/hqtui";
+import { isWorkbookName, readWorkbook, sheetTable } from "./xlsx.ts";
 import { isTableName, parseTable, toMarkdownTable } from "./csv.ts";
 import { renderMarkdown, type RenderOptions, type Span } from "./markdown.ts";
 import { colorOf } from "./roles.ts";
@@ -108,10 +109,22 @@ export function resolveWidth(explicit?: number): number {
   return columns && columns > 0 ? columns : DEFAULT_WIDTH;
 }
 
-export function printDocument(options: PrintOptions = {}): void {
+/** A workbook as Markdown: a heading and a table for each sheet. */
+export async function workbookMarkdown(bytes: Uint8Array): Promise<string> {
+  const workbook = await readWorkbook(bytes);
+  return workbook.sheets.filter((sheet) => !sheet.hidden).map((sheet) => `## ${sheet.name.replace(/[\\`*_{}[\]<>#|~]/g, "\\$&")}\n\n${sheet.rows.size ? toMarkdownTable(sheetTable(sheet, workbook)) : "(empty)\n"}`).join("\n");
+}
+
+/** Prints a file. A workbook is read first, so only then is there something to wait for. */
+export function printDocument(options: PrintOptions = {}): void | Promise<void> {
+  if (isWorkbookName(options.path)) return workbookMarkdown(readFileSync(options.path!)).then((text) => print(text, options));
   const raw = options.path && options.path !== "-" ? readFileSync(options.path, "utf8") : readStdin();
   // A CSV or TSV prints as an aligned table rather than as its text.
   const source = isTableName(options.path) ? toMarkdownTable(parseTable(raw, { name: options.path })) : raw;
+  print(source, options);
+}
+
+function print(source: string, options: PrintOptions): void {
   const theme = resolveTheme(options.theme);
   const text = renderAnsi(source, resolveWidth(options.width), theme, resolveDepth(options.color), {
     flavor: options.flavor,

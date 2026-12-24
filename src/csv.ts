@@ -154,7 +154,8 @@ const BOOLEAN = /^(?:true|false|yes|no|y|n|t|f)$/i;
 
 /** A cell as a number, or NaN: thousands commas, a currency sign and a % are allowed. */
 export function toNumber(cell: string): number {
-  const trimmed = cell.trim().replace(CURRENCY, "");
+  // The sign stays: -$5 is minus five.
+  const trimmed = cell.trim().replace(CURRENCY, (sign) => sign[0] === "-" ? "-" : "");
   if (!trimmed || !/\d/.test(trimmed) || !NUMBER.test(trimmed)) return NaN;
   return Number(trimmed.replace(/,/g, "").replace(/%$/, ""));
 }
@@ -210,8 +211,12 @@ export function letterName(index: number): string {
 
 export function parseTable(source: string, options: ParseOptions = {}): Table {
   const delimiter = options.delimiter ?? sniffDelimiter(source, options.name);
-  const records = parseRecords(source, delimiter);
-  const header = options.header ?? detectHeader(records);
+  return tableOf(parseRecords(source, delimiter), delimiter, options.header);
+}
+
+/** Records already split into cells (a CSV's, a worksheet's) as a table. */
+export function tableOf(records: string[][], delimiter: Delimiter = ",", withHeader?: boolean): Table {
+  const header = withHeader ?? detectHeader(records);
   const head = header ? records[0] ?? [] : [];
   const body = header ? records.slice(1) : records;
   const width = Math.max(head.length, ...body.slice(0, 5000).map((record) => record.length), 0);
@@ -489,8 +494,8 @@ export function columnIndex(table: Table, ref: string | number | undefined): num
  * sorted and paged, as objects keyed by column name, and optionally one column's
  * statistics over the matching rows. What the MCP `table_query` tool returns.
  */
-export function queryTable(source: string, query: TableQuery = {}) {
-  const table = parseTable(source, { name: query.name });
+export function queryTable(source: string | Table, query: TableQuery = {}) {
+  const table = typeof source === "string" ? parseTable(source, { name: query.name }) : source;
   const sortColumn = columnIndex(table, query.sort);
   if (query.sort !== undefined && sortColumn < 0) throw new Error(`No column ${JSON.stringify(query.sort)}. Columns: ${table.columns.map((c) => c.name).join(", ")}`);
   const indices = viewRows(table, { filter: query.filter, sort: sortColumn >= 0 ? { column: sortColumn, descending: query.descending } : null });

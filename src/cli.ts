@@ -13,7 +13,7 @@ import { isCloudCommand, cloudMain, CLOUD_USAGE } from "./cloud-cli.ts";
 import { STORAGE_USAGE } from "./storage-cli.ts";
 import { isDesktopCommand, desktopMain, installedDesktop, prefersDesktop, DESKTOP_USAGE } from "./desktop-cli.ts";
 
-export const VERSION = "0.39.0";
+export const VERSION = "0.40.0";
 
 /** The help text, exported so a test can hold it to the flags it documents. */
 export const USAGE = `readm3 — a plain text editor for Markdown and code
@@ -235,7 +235,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     const settings = localSettings();
     args.theme ??= settings.theme;
     args.flavor ??= settings.flavor;
-    printDocument({
+    await printDocument({
       path: args.open,
       width: args.sidebar,
       theme: args.theme,

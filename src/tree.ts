@@ -36,8 +36,8 @@ export interface ScanOptions {
 
 export const MARKDOWN = /\.(?:md|markdown|mdown|mkd|mdx)$/i;
 
-/** What the reader opens: Markdown renders, a table (src/csv.ts) is drawn as a grid. */
-export const READABLE = /\.(?:md|markdown|mdown|mkd|mdx|csv|tsv|tab|psv)$/i;
+/** What the reader opens: Markdown renders; a table (src/csv.ts) or a workbook (src/xlsx.ts) is drawn as a grid. */
+export const READABLE = /\.(?:md|markdown|mdown|mkd|mdx|csv|tsv|tab|psv|xlsx|xlsm)$/i;
 
 export const DEFAULT_IGNORE = [
   "node_modules",

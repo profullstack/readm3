@@ -367,3 +367,43 @@ html, body.reader-app { height: 100%; overflow: hidden; }
 .fb-check-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .fb-check-inline input { accent-color: var(--primary); width: 15px; height: 15px; }
 .fb-folder-note { flex: 1; min-width: 200px; }
+
+/* Excel workbooks: sheet tabs, the cell grid and the charts under it. */
+.reader-app { --chart-1: #338ced; --chart-2: #e76624; --chart-3: #00a888; --chart-4: #d28e05; --chart-5: #e24d8b; --chart-6: #0aac23; --chart-7: #9887ef; --chart-8: #eb6263; }
+[data-theme="light"] .reader-app, .reader-app[data-theme="light"] { --chart-1: #257de0; --chart-2: #f47230; --chart-3: #00b894; --chart-4: #f2a600; --chart-5: #ee7fac; --chart-6: #008a17; --chart-7: #6a4ce2; --chart-8: #ec4647; }
+.workbook-view { gap: 14px; min-width: 0; }
+.sheet-tabs { display: flex; align-items: center; gap: 4px; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: thin; }
+.reader-app .sheet-tabs button { flex: none; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); color: var(--muted); background: transparent; border-color: transparent; }
+.reader-app .sheet-tabs [aria-selected="true"] { color: var(--fg); background: var(--surface); border-color: var(--border); }
+.table-view.with-charts .table-scroll { max-height: max(260px, 46dvh); }
+.formula-bar .cell-name { flex: none; min-width: 7ch; color: var(--muted); font: 12px var(--mono); }
+.reader-app .formula-bar button:disabled { cursor: default; }
+.table-scroll[role="grid"] { max-height: max(240px, calc(100dvh - 410px)); }
+.reader-app .table-scroll[role="grid"]:focus-visible { outline: 0; border-color: var(--primary); }
+.cell-grid thead th { padding: 3px 12px; color: var(--muted); font-weight: 400; font-size: 11px; text-align: center; }
+.cell-grid td { min-width: 9ch; height: 27px; cursor: cell; }
+.data-table.cell-grid tbody tr { cursor: cell; }
+.data-table.cell-grid tbody tr:nth-child(even) td, .data-table.cell-grid tbody tr:hover td { background: transparent; }
+.data-table.cell-grid tbody td.in-range { background: color-mix(in srgb, var(--primary) 16%, transparent); }
+.cell-grid td.active-cell { box-shadow: inset 0 0 0 2px var(--primary); }
+.cell-grid td.error { color: var(--danger); }
+.cell-grid td.stale { color: var(--muted); font-style: italic; }
+.reader-app .cell-input { width: 100%; min-width: 12ch; border: 0; padding: 0; background: transparent; font: inherit; outline: none; }
+.sheet-charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
+.sheet-charts:empty { display: none; }
+.sheet-chart { position: relative; margin: 0; padding: 16px; min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.sheet-chart figcaption { margin-bottom: 10px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.sheet-chart svg { display: block; width: 100%; max-width: 620px; height: auto; overflow: visible; }
+.sheet-chart svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sheet-chart svg .chart-value { fill: var(--fg); }
+.chart-grid { stroke: var(--border); stroke-width: 1; }
+.chart-base, .chart-hair { stroke: var(--muted); stroke-width: 1; }
+.chart-mark { outline: none; }
+.chart-mark:hover, .chart-mark:focus-visible { filter: brightness(1.18); }
+.chart-mark:focus-visible { stroke: var(--fg); stroke-width: 2; }
+.chart-tip { position: absolute; z-index: 2; max-width: 260px; padding: 8px 10px; pointer-events: none; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; box-shadow: 0 6px 20px #0004; overflow-wrap: anywhere; }
+.chart-tip small { display: block; margin-bottom: 3px; }
+.chart-tip strong { color: var(--fg); }
+.chart-tip i { display: inline-block; width: 12px; height: 2px; margin-right: 7px; vertical-align: middle; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; padding: 0; list-style: none; color: var(--muted); font-size: 12px; }
+.chart-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }

@@ -91,7 +91,7 @@ and `NO_COLOR` / `FORCE_COLOR` are honored. `--color always|never|auto` override
 that either way. With `--print`, `--width` sets the render width rather than the
 sidebar.
 
-The browser shows markdown and tables (`.csv`, `.tsv`, `.tab`, `.psv`). Directories with nothing beneath them are
+The browser shows markdown, tables (`.csv`, `.tsv`, `.tab`, `.psv`) and Excel workbooks (`.xlsx`). Directories with nothing beneath them are
 pruned, `node_modules` and friends are never walked, and README sorts first.
 
 ## Keys
@@ -486,6 +486,18 @@ $5, $10 or $25 at [readm3.com/checkout](https://readm3.com/checkout) through Coi
 expires). Only the changed lines are sent, never the whole file. Each summary is charged
 at a multiple of what the model call cost; the multiple is a two-arm price experiment
 (2x or 4x), assigned once per account. A refused or failed call is not charged.
+
+**Excel workbooks** (`.xlsx`, `.xlsm`) open on the web and in the desktop app as sheets, each the
+same sortable, filterable grid a CSV gets, with the workbook's charts drawn under it. **Edit** turns
+a sheet into cells: type, paste a block, `=SUM(B2:B9)`, undo. Formulas are recalculated on your
+device by the [sk33p](https://github.com/profullstack/sk33p) engine (WebAssembly, 344 Excel
+functions), so nothing is sent anywhere. A save changes only the cells you changed; formatting,
+charts, macros and everything else are copied as they were. Where the engine reads a formula
+differently from the result Excel saved, it does not guess: the cell says "in Excel" and Excel
+calculates it when it opens the file. Not here: inserting rows or columns, formatting, array
+formulas, protected or password-protected workbooks, files over 3 MB (read-only), and `.xls`.
+The terminal reader opens a workbook to read (`[` and `]` switch sheets), `readm3 --print book.xlsx`
+prints every sheet, and the MCP tool `table_query` takes a workbook by `path` or `url` with `sheet`.
 
 **Ask AI** ([readm3.com/talk](https://readm3.com/talk), or the toolbar) answers questions about a file,
 a folder or the workspace on c0mpute. Past 40,000 characters it reads the parts closest to the
