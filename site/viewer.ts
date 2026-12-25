@@ -14,10 +14,11 @@ import { toHtml } from "./html.ts";
 import { renderCode, type CodeView } from "./code-view.ts";
 import { canPretty, pretty } from "../src/pretty.ts";
 import { renderTable } from "./table-view.ts";
-import { TABLE_LANGUAGE } from "../src/csv.ts";
+import { parseTable, TABLE_LANGUAGE } from "../src/csv.ts";
 import { isWorkbookName } from "../src/xlsx.ts";
 import { WorkbookSession, type Engine } from "../src/workbook-session.ts";
-import { renderWorkbook } from "./workbook-view.ts";
+import { CsvSession } from "../src/csv-session.ts";
+import { placeCursor, renderCells, renderWorkbook, type WorkbookActions } from "./workbook-view.ts";
 import type { SourceEditor } from "./code-editor.ts";
 import * as disk from "./disk.ts";
 import * as fileHistory from "./history.ts";
@@ -172,6 +173,9 @@ function applyKind() {
   const current = kind();
   element("flavor-label").hidden = current.kind !== "markdown";
   element("spoilers").hidden = current.kind !== "markdown";
+  // A spreadsheet is always there to be typed in; its other view sorts and filters.
+  const sheet = isWorkbook() || isTable();
+  element("read-mode").textContent = sheet ? "Sort & filter" : "Read";
   element("code-tools").hidden = current.kind !== "code" || isTable();
   element("pretty").hidden = current.kind !== "code" || !canPretty(current.language.id, workspace.active);
   element("copy").hidden = current.kind === "binary" || isLarge();
@@ -575,7 +579,7 @@ function showPalette(initial: string) {
 function commands(): PaletteItem[] {
   const command = (label: string, run: () => void, detail?: string): PaletteItem => ({ label, run, detail });
   const local = !cloudDocument && !pasteDocument;
-  const withEditor = (run: (ready: SourceEditor) => void) => () => { if (!canEdit()) { notice("This file is read-only here."); return; } setMode(true); void loadEditor().then(run); };
+  const withEditor = (run: (ready: SourceEditor) => void) => () => { if (!canEdit()) { notice("This file is read-only here."); return; } setMode(true, true, false, true); void loadEditor().then(run); };
   return [
     ...local ? [
       command("Files: Browse, upload and share files", () => showFiles(true)),
@@ -801,6 +805,51 @@ async function loadEngine(): Promise<Engine> {
   return load({ locateFile: () => __ENGINE_WASM__ });
 }
 
+/** Whether the open spreadsheet's cells can be typed in here. */
+const canEditCells = () => !pasteDocument && (!cloudDocument || cloudDocument.canEdit) && (isWorkbook() ? workbookSize() <= MAX_EDITED_WORKBOOK : isTable() && !isLarge());
+/** Set for one drawing of the grid: a file reloaded behind what someone is doing does not take the keyboard. */
+let sheetFocus = true;
+/** What both kinds of spreadsheet ask of the page around them. */
+const sheetActions = (changed: () => void): WorkbookActions => ({
+  copy: (text) => navigator.clipboard.writeText(text).then(() => notice("Copied the rows shown as CSV."), () => notice("The browser refused clipboard access. Use Download view instead.")),
+  save: (text, name) => saveBlob(new Blob([text], { type: "text/csv;charset=utf-8" }), name),
+  notice,
+  done: () => setMode(false),
+  changed,
+  ...canEditCells() && { edit: () => setMode(true) },
+});
+
+/** The CSV on screen as cells, kept with its undo while the file is what it last wrote. */
+let csvSession: { path: string; source: string; session: CsvSession } | null = null;
+const tableKey = () => JSON.stringify(["code", workspace.active, current().source, TABLE_LANGUAGE]);
+function cellsOf(path: string, source: string): CsvSession {
+  if (csvSession?.path !== path || csvSession.source !== source) csvSession = { path, source, session: new CsvSession(source, path) };
+  return csvSession.session;
+}
+function showCsv() {
+  const path = workspace.active;
+  // One grid in the page at a time.
+  if (mediaContent.classList.contains("workbook-view")) mediaContent.replaceChildren();
+  const actions = sheetActions(() => {
+    const doc = current();
+    if (workspace.active !== path || csvSession?.path !== path) return;
+    doc.source = csvSession.source = csvSession.session.text();
+    previousRender = tableKey();
+    if (diskEntries.has(path)) { typed(path); writeThrough(path); }
+    documentInfo();
+    markUnsaved();
+    changed();
+  });
+  if (sheetEditing) { renderCells(codeContent, cellsOf(path, current().source), path, { ...actions, asText: () => setMode(true, true, false, true) }, sheetFocus); return; }
+  renderTable(codeContent, current().source, path, { ...actions, ...actions.edit && { edit: (row: number, col: number) => {
+    const session = cellsOf(path, current().source);
+    const rows = session.filledRows();
+    // The table counts its records without the header; the file's rows count everything.
+    placeCursor(path, "", rows[row + rows.length - parseTable(current().source, { name: path }).rows.length]!, col + 1);
+    setMode(true);
+  } } });
+}
+
 async function showWorkbook(blob: Blob, label: string) {
   const path = workspace.active;
   const bytes = sheetBytes();
@@ -823,6 +872,7 @@ async function showWorkbook(blob: Blob, label: string) {
       return;
     }
   }
+  codeContent.replaceChildren();
   const { session } = sheetSession!;
   if (sheetEditing) {
     try {
@@ -838,13 +888,7 @@ async function showWorkbook(blob: Blob, label: string) {
       notice(error instanceof Error && /1904/.test(error.message) ? error.message : "The spreadsheet engine could not load. Check your connection and try again.");
     }
   }
-  renderWorkbook(mediaContent, session, path, sheetEditing, {
-    copy: (text) => navigator.clipboard.writeText(text).then(() => notice("Copied the rows shown as CSV."), () => notice("The browser refused clipboard access. Use Download view instead.")),
-    save: (text, name) => saveBlob(new Blob([text], { type: "text/csv;charset=utf-8" }), name),
-    notice,
-    done: () => setMode(false),
-    changed: () => { void keepWorkbook(path); },
-  });
+  renderWorkbook(mediaContent, session, path, sheetEditing, sheetActions(() => { void keepWorkbook(path); }), sheetFocus);
   progress();
 }
 
@@ -998,10 +1042,7 @@ function renderDocument() {
       mediaContent.hidden = true;
       codeContent.hidden = false;
       codeView = null;
-      renderTable(codeContent, current().source, workspace.active, {
-        copy: (text) => navigator.clipboard.writeText(text).then(() => notice("Copied the rows shown as CSV."), () => notice("The browser refused clipboard access. Use Download view instead.")),
-        save: (text, name) => saveBlob(new Blob([text], { type: "text/csv;charset=utf-8" }), name),
-      });
+      showCsv();
       previousRender = key;
     } else if (key !== previousRender) {
       content.hidden = true;
@@ -1071,17 +1112,20 @@ function applyMode() {
   element("edit-mode").setAttribute("aria-pressed", String(edit));
 }
 
-function setMode(edit: boolean, focus = true, atEnd = false) {
+/** `asText` opens a CSV in the text editor instead of as cells. */
+function setMode(edit: boolean, focus = true, atEnd = false, asText = false) {
   if (edit && cloudDocument && !cloudDocument.canEdit) { notice("You have view-only access to this document."); return; }
   if (edit && pasteDocument) { notice("A private link is read-only. Copy or download the file to edit it."); return; }
-  if (isWorkbook()) {
-    if (edit && workbookSize() > MAX_EDITED_WORKBOOK) { notice("A workbook over 3 MB opens read-only. Download it to change it elsewhere."); return; }
+  if (isWorkbook() || (isTable() && !asText && !isLarge())) {
+    if (edit && isWorkbook() && workbookSize() > MAX_EDITED_WORKBOOK) { notice("A workbook over 3 MB opens read-only. Download it to change it elsewhere."); return; }
     if (editing) { editing = false; editor.hidden = true; reader.hidden = false; }
     sheetEditing = edit;
     applyMode();
     previousRender = "";
+    sheetFocus = focus;
     renderDocument();
     if (focus && !edit) reader.focus();
+    progress();
     return;
   }
   sheetEditing = false;
@@ -1136,8 +1180,8 @@ function openDocument(path: string, focus = true) {
   renderTabs();
   applyKind();
   documentInfo();
-  // Code opens ready to type, as in any text editor; Markdown and tables open rendered, as in a reader.
-  setMode(isCode() && !isTable() && canEdit(), focus);
+  // Code opens ready to type, as in any text editor, and a spreadsheet as cells to type in; Markdown opens rendered, as in a reader.
+  setMode(isWorkbook() || isTable() ? canEditCells() : isCode() && canEdit(), focus);
   reader.scrollTop = 0;
   progress();
   setFilesOpen(false);
@@ -1307,7 +1351,7 @@ function openHistory() {
     if (diskEntries.has(path)) typed(path);
     previousRender = "";
     documentInfo();
-    setMode(editing, false);
+    setMode(editing || sheetEditing, false, false, editing);
     changed();
     void fileHistory.record(path, source, "restored");
     notice("Restored. Save to write it back to disk; the version you left is in History too.");
@@ -1879,7 +1923,7 @@ async function checkDiskFile(path: string, reported = false, force = false) {
   if (active()) {
     previousRender = "";
     documentInfo();
-    setMode(editing, false);
+    setMode(editing || sheetEditing, false, false, editing);
     notice(`${name} changed on disk and was reloaded. History has both versions.`);
   }
   changed();
@@ -2129,7 +2173,7 @@ function onKey(event: KeyboardEvent) {
   if (event.key === "/") {
     event.preventDefault();
     // Reading a table, `/` filters its rows, as in the terminal reader.
-    const rows = isWorkbook() && !sheetEditing ? mediaContent.querySelector<HTMLInputElement>(".table-filter") : !editing && isTable() ? codeContent.querySelector<HTMLInputElement>(".table-filter") : null;
+    const rows = isWorkbook() && !sheetEditing ? mediaContent.querySelector<HTMLInputElement>(".table-filter") : !editing && !sheetEditing && isTable() ? codeContent.querySelector<HTMLInputElement>(".table-filter") : null;
     if (rows) { rows.focus(); return; }
     setFilesOpen(true); filter.focus(); return;
   }

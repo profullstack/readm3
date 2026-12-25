@@ -888,7 +888,9 @@ test("reads a CSV as a table: sorts, filters, opens a row and a column's stats, 
   const csv = 'name,city,age\nAda,London,36\nGrace,"Arlington, VA",85\nLinus,Helsinki,54\nMargaret,Boston,\n';
   await page.locator("#files-input").setInputFiles({ name: "people.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
   await expect(page.locator("#document-name")).toHaveText("people.csv");
-  // A table opens to read, not in the editor the way code does.
+  // A table opens as cells; its other view sorts and filters.
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.locator("#read-mode").click();
   await expect(page.locator("#editor")).toBeHidden();
   await expect(page.locator("#file-mark")).toHaveText("CSV");
   await expect(page.locator("#code-tools")).toBeHidden();
@@ -919,7 +921,7 @@ test("reads a CSV as a table: sorts, filters, opens a row and a column's stats, 
   await view.locator(".table-tools button", { hasText: "Copy view" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('name,city,age\nGrace,"Arlington, VA",85\nLinus,Helsinki,54\n');
 
-  await view.locator("tbody tr").first().click();
+  await view.locator("tbody .rownum").first().click();
   const sheet = page.locator("#table-dialog");
   await expect(sheet).toBeVisible();
   await expect(sheet.locator("h2")).toHaveText("Row 2");
@@ -934,8 +936,9 @@ test("reads a CSV as a table: sorts, filters, opens a row and a column's stats, 
   await expect(sheet.locator("dt", { hasText: "mean" }).locator("+ dd")).toHaveText("69.5");
   await page.keyboard.press("Escape");
 
-  // Editing is the same text editor as code; reading again shows the change.
+  // The text itself is in the same editor as code; reading again shows the change.
   await page.locator("#edit-mode").click();
+  await page.getByRole("button", { name: "Edit as text" }).click();
   await expect(page.locator("#editor")).toBeVisible();
   await editorInput(page).press("Control+End");
   await editorInput(page).type("Ken,Tokyo,70\n");

@@ -22,6 +22,8 @@ export interface TableActions {
   copy(text: string): void;
   /** Saves text as a file. */
   save(text: string, name: string): void;
+  /** Starts editing a cell in place, by its row in the table and its column. Absent where nothing can be edited. */
+  edit?(row: number, col: number): void;
 }
 
 const PAGE = 500;
@@ -158,14 +160,17 @@ export function renderTable(container: HTMLElement, source: string | Table, path
   const notes = [table.header ? "First row is the header" : "No header row; columns are lettered"];
   if (typeof source === "string") notes[0] += ` · ${delimiterName(table.delimiter)}-separated`;
   if (table.ragged) notes.push(`${table.ragged.toLocaleString()} row${table.ragged === 1 ? " has" : "s have"} a different number of fields than the header`);
-  note.textContent = `${notes.join(" · ")}. Click a row to see it whole; Edit changes ${typeof source === "string" ? "the text" : "the cells"}.`;
+  note.textContent = `${notes.join(" · ")}. ${actions.edit ? "Click a cell to edit it, or a row number" : "Click a row number"} to see the row whole.`;
 
   container.append(tools, scroller, more, note);
 
   body.addEventListener("click", (event) => {
     const row = (event.target as HTMLElement).closest("tr");
     if (!row?.dataset.index) return;
-    openSheet(Number(row.dataset.index));
+    const cell = (event.target as HTMLElement).closest("td");
+    if (!cell) openSheet(Number(row.dataset.index));
+    // Selecting text to copy it is not a click on the cell.
+    else if (actions.edit && !getSelection()?.toString()) actions.edit(Number(row.dataset.index), cell.cellIndex - 1);
   });
   body.addEventListener("keydown", (event) => {
     const row = (event.target as HTMLElement).closest("tr");
