@@ -18,7 +18,23 @@ export interface Engine {
 }
 
 export interface Edit { sheet: string; row: number; col: number; text: string }
-interface Position { sheet: string; row: number; col: number }
+export interface Position { sheet: string; row: number; col: number }
+/** What the cell grid needs of whatever it edits: a workbook, or a CSV (src/csv-session.ts). */
+export interface GridSession {
+  readonly workbook: Workbook;
+  /** Cells are only text, and a formula is not calculated. */
+  readonly plain: boolean;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly staleCount: number;
+  cell(at: Position): Cell | undefined;
+  input(at: Position): string;
+  isStale(at: Position): boolean;
+  refusal(at: Position): string | null;
+  edit(edits: Edit[]): Position[];
+  undo(): Position[];
+  redo(): Position[];
+}
 interface Formula extends Position { refs: Range[] | null }
 interface Step { inputs: (Position & { before?: Cell; after?: Cell })[]; before: (Position & { cell?: Cell })[]; after: (Position & { cell?: Cell })[] }
 
@@ -29,6 +45,12 @@ const PREFIXED = new Set("CONCAT TEXTJOIN IFS SWITCH MAXIFS MINIFS IFNA XOR DAYS
 const SPILLS = /(?<![\w.])(?:FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|LET|LAMBDA|MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|TEXTSPLIT|VSTACK|HSTACK|TAKE|DROP|TOCOL|TOROW|WRAPROWS|WRAPCOLS|EXPAND|CHOOSECOLS|CHOOSEROWS|TRANSPOSE)\s*\(/i;
 const outsideText = (formula: string, change: (part: string) => string) => formula.split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/).map((part, i) => i % 2 ? part : change(part)).join("");
 const withPrefixes = (formula: string) => outsideText(formula, (part) => part.replace(/(?<![\w.])([A-Za-z][\w.]*)(?=\s*\()/g, (name) => PREFIXED.has(name.toUpperCase()) ? `_xlfn.${name.toUpperCase()}` : name));
+/** Brackets left open at the end are closed, as Excel does: =SUM(A1:A3 is =SUM(A1:A3). */
+const closed = (formula: string): string => {
+  const code = formula.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, "x");
+  const open = (code.match(/\(/g)?.length ?? 0) - (code.match(/\)/g)?.length ?? 0);
+  return open > 0 && !code.includes("\"") && /[\w)%$]\s*$/.test(code) ? formula + ")".repeat(open) : formula;
+};
 /** A formula as people write it: the prefixes are the file's business. */
 export const shownFormula = (formula: string): string => formula.replace(/_xlfn\.|_xlws\.|_xlpm\./g, "");
 
@@ -58,7 +80,8 @@ const sameValue = (excel: CellInput, engine: { kind: string; value: CellInput })
   return excel === engine.value;
 };
 
-export class WorkbookSession {
+export class WorkbookSession implements GridSession {
+  readonly plain = false;
   /** Cells waiting for Excel to calculate them, by keyOf. */
   private stale = new Set<string>();
   private external = new Set<string>();
@@ -234,7 +257,7 @@ export class WorkbookSession {
       const { value, formula, format } = plainText ? { value: text || null } as ReturnType<typeof parseInput> : parseInput(text);
       if (formula !== undefined && SPILLS.test(formula.replace(/"[^"]*"/g, ""))) throw new Error("A formula that fills several cells can only be written in Excel.");
       const after: Cell | undefined = value === null && formula === undefined ? undefined
-        : { value, style: this.styleFor(at, value, format), ...formula !== undefined ? { formula: withPrefixes(formula) } : {} };
+        : { value, style: this.styleFor(at, value, format), ...formula !== undefined ? { formula: withPrefixes(closed(formula)) } : {} };
       inputs.push({ ...at, before, after });
     }
     if (!inputs.length) return [];

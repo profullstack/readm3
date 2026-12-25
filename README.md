@@ -487,9 +487,12 @@ expires). Only the changed lines are sent, never the whole file. Each summary is
 at a multiple of what the model call cost; the multiple is a two-arm price experiment
 (2x or 4x), assigned once per account. A refused or failed call is not charged.
 
-**Excel workbooks** (`.xlsx`, `.xlsm`) open on the web and in the desktop app as sheets, each the
-same sortable, filterable grid a CSV gets, with the workbook's charts drawn under it. **Edit** turns
-a sheet into cells: type, paste a block, `=SUM(B2:B9)`, undo. Formulas are recalculated on your
+**Excel workbooks** (`.xlsx`, `.xlsm`) open on the web and in the desktop app as sheets, each a grid of
+cells to type in, with the workbook's charts under them. Click a cell and type; the arrows, Tab and
+Enter go on to the next; in a formula, clicking or dragging over cells writes their reference;
+copied formulas move with the cell; Ctrl+D fills down; Alt+Enter is a new line. **Sort & filter** is
+the same grid a CSV has, and a click on a cell there goes back to editing it. A CSV or TSV is edited
+the same way: only the lines you change are rewritten, and **Edit as text** opens the file itself. Formulas are recalculated on your
 device by the [sk33p](https://github.com/profullstack/sk33p) engine (WebAssembly, 344 Excel
 functions), so nothing is sent anywhere. A save changes only the cells you changed; formatting,
 charts, macros and everything else are copied as they were. Where the engine reads a formula

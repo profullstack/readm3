@@ -72,6 +72,13 @@ test("an edit recalculates, across sheets, and saves only the parts it touched",
   assert.equal(again.cell({ sheet: S, row: 1, col: 1 })?.style, session.cell({ sheet: S, row: 1, col: 1 })?.style);
 });
 
+test("brackets left open are closed", async () => {
+  const session = await open();
+  session.edit([{ sheet: S, row: 30, col: 1, text: "=ROUND(SUM(B2:B5" }]);
+  assert.equal(session.input({ sheet: S, row: 30, col: 1 }), "=ROUND(SUM(B2:B5))");
+  assert.equal(value(session, 30, 1), 19);
+});
+
 test("undo gives back the very same file, and redo the edit", async () => {
   const session = await open();
   session.edit([{ sheet: S, row: 6, col: 4, text: "1" }]);

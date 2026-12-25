@@ -262,7 +262,7 @@ html, body.reader-app { height: 100%; overflow: hidden; }
 .data-table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); padding: 0; white-space: nowrap; max-width: none; border-bottom: 1px solid var(--border); }
 .data-table .rownum { position: sticky; left: 0; z-index: 1; background: var(--surface); color: var(--muted); text-align: right; font-weight: 400; font-size: 11px; user-select: none; }
 .data-table thead .rownum { z-index: 3; padding: 3px 12px; }
-.data-table tbody tr { cursor: pointer; }
+.data-table tbody .rownum { cursor: pointer; }
 .data-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--fg) 2.5%, transparent); }
 .data-table tbody tr:hover td, .data-table tbody tr:focus td { background: color-mix(in srgb, var(--primary) 9%, transparent); }
 .reader-app .column-sort { border: 0; border-radius: 0; background: transparent; padding: 5px 4px 5px 12px; font: 600 12px var(--mono); color: var(--fg); }
@@ -388,7 +388,9 @@ html, body.reader-app { height: 100%; overflow: hidden; }
 .cell-grid td.active-cell { box-shadow: inset 0 0 0 2px var(--primary); }
 .cell-grid td.error { color: var(--danger); }
 .cell-grid td.stale { color: var(--muted); font-style: italic; }
-.reader-app .cell-input { width: 100%; min-width: 12ch; border: 0; padding: 0; background: transparent; font: inherit; outline: none; }
+.reader-app .cell-input { display: block; min-width: 100%; border: 0; padding: 0; background: transparent; font: inherit; line-height: inherit; white-space: pre; overflow: hidden; resize: none; outline: none; }
+.data-table.cell-grid td:has(.cell-input) { max-width: none; background: var(--bg); }
+.formula-bar textarea.table-filter { resize: vertical; line-height: 1.5; min-height: 34px; }
 .sheet-charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px; }
 .sheet-charts:empty { display: none; }
 .sheet-chart { position: relative; margin: 0; padding: 16px; min-width: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }

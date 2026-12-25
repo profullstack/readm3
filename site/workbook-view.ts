@@ -1,11 +1,13 @@
 /**
- * An Excel workbook on screen. Reading, each sheet is the same sortable, filterable grid
- * a CSV gets, with the sheet's charts under it. Editing, it is a grid of cells to type in
- *, recalculated on this device by the sk33p engine.
+ * An Excel workbook on screen. It opens as cells to type in, as a CSV does. Sorting and filtering, each sheet is the same sortable, filterable grid
+ * a CSV gets, where a click on a cell goes back to editing it. The sheet's charts are under both.
+ *
+ * Formulas are recalculated on this device by the sk33p engine.
  */
-import { cellName, columnName, displayCell, liveCharts, sheetTable, type Sheet } from "../src/xlsx.ts";
-import type { Edit, WorkbookSession } from "../src/workbook-session.ts";
-import { parseRecords } from "../src/csv.ts";
+import { cellName, columnName, displayCell, liveCharts, sheetTable, shiftFormula, type Cell, type Sheet } from "../src/xlsx.ts";
+import type { Edit, GridSession, WorkbookSession } from "../src/workbook-session.ts";
+import type { CsvSession } from "../src/csv-session.ts";
+import { parseRecords, toNumber } from "../src/csv.ts";
 import { renderChart } from "./chart-view.ts";
 import { renderTable, type TableActions } from "./table-view.ts";
 
@@ -15,6 +17,23 @@ export interface WorkbookActions extends TableActions {
   notice(message: string): void;
   /** Leaves the cell grid (Escape with nothing being typed). */
   done(): void;
+  /** Leaves the grid for the file's text, where it has any. */
+  asText?(): void;
+}
+
+/** Where each sheet's cursor was left, so coming back to a file comes back to the same cell. */
+const places = new Map<string, { row: number; col: number; top: number; left: number }>();
+/** What was last copied from a grid here: pasted as what the cells hold, not only what they show. */
+let copied: { text: string; inputs: string[][]; row: number; col: number } | null = null;
+
+/** Puts the cursor on a cell for the next time its sheet is edited. */
+export function placeCursor(path: string, sheet: string, row: number, col: number) { places.set(`${path}/${sheet}`, { row, col, top: 0, left: 0 }); }
+
+/** A CSV as cells to type in. */
+export function renderCells(container: HTMLElement, session: CsvSession, path: string, actions: WorkbookActions, focus: boolean) {
+  container.classList.add("table-view");
+  container.replaceChildren();
+  editGrid(container, session, session.sheet, actions, () => {}, `${path}/`, focus);
 }
 
 /** The sheet each file was left on. */
@@ -30,7 +49,7 @@ function button(text: string, title: string, run: () => void): HTMLButtonElement
   return node;
 }
 
-export function renderWorkbook(container: HTMLElement, session: WorkbookSession, path: string, editing: boolean, actions: WorkbookActions) {
+export function renderWorkbook(container: HTMLElement, session: WorkbookSession, path: string, editing: boolean, actions: WorkbookActions, takeFocus = true) {
   const { workbook } = session;
   const visible = workbook.sheets.filter((sheet) => !sheet.hidden);
   const sheets = visible.length ? visible : workbook.sheets;
@@ -64,9 +83,15 @@ export function renderWorkbook(container: HTMLElement, session: WorkbookSession,
       if (on && focus) tab.focus();
     }
     body.replaceChildren();
-    if (editing) editGrid(body, session, sheet, actions, () => drawCharts(sheet));
+    if (editing) editGrid(body, session, sheet, actions, () => drawCharts(sheet), `${path}/${sheet.name}`, takeFocus && !focus);
     else {
-      if (sheet.rows.size) renderTable(body, sheetTable(sheet, workbook), `${path}/${sheet.name}`, actions);
+      if (sheet.rows.size) {
+        const table = sheetTable(sheet, workbook);
+        const rows = [...sheet.rows.keys()].sort((a, b) => a - b);
+        const left = Math.min(...[...sheet.rows.values()].flatMap((line) => [Math.min(...line.keys())]));
+        const { edit } = actions;
+        renderTable(body, table, `${path}/${sheet.name}`, { ...actions, ...edit && { edit: (row: number, col: number) => { placeCursor(path, sheet.name, rows[row + (table.header ? 1 : 0)]!, left + col); edit(row, col); } } });
+      }
       else {
         const empty = document.createElement("p");
         empty.className = "media-note";
@@ -99,7 +124,7 @@ export function renderWorkbook(container: HTMLElement, session: WorkbookSession,
 }
 
 /** The cells to type in: a formula bar, letters and numbers along the edges, blank rows to grow into. */
-function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet, actions: WorkbookActions, redrawCharts: () => void) {
+function editGrid(container: HTMLElement, session: GridSession, sheet: Sheet, actions: WorkbookActions, redrawCharts: () => void, place: string, takeFocus: boolean) {
   const { workbook } = session;
   let width = Math.min(16_384, Math.max(8, sheet.lastCol + 3));
   let height = Math.max(30, Math.min(ROWS, sheet.lastRow + 20));
@@ -108,26 +133,32 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
   let col = 1;
   let endRow = 1;
   let endCol = 1;
-  let typing: HTMLInputElement | null = null;
+  let typing: HTMLTextAreaElement | null = null;
+  /** Commits what is being typed; false when it was refused. */
+  let settle = () => true;
+  /** While a formula is typed: where the reference a click put in it starts, and the cell clicked. */
+  let pointing: { from: number; row: number; col: number } | null = null;
 
   const bar = document.createElement("div");
   bar.className = "table-tools formula-bar";
   const where = document.createElement("output");
   where.className = "cell-name";
-  const formula = document.createElement("input");
+  const formula = document.createElement("textarea");
+  formula.rows = 1;
   formula.className = "table-filter";
   formula.setAttribute("aria-label", "Cell contents");
-  formula.placeholder = "Value or =formula";
+  formula.placeholder = session.plain ? "Value" : "Value or =formula";
   formula.spellcheck = false;
   formula.autocomplete = "off";
   const undo = button("Undo", "Undo (Ctrl+Z)", () => travel(session.undo()));
   const redo = button("Redo", "Redo (Ctrl+Shift+Z)", () => travel(session.redo()));
   bar.append(where, formula, undo, redo);
+  if (actions.asText) bar.append(button("Edit as text", "Edit the file as plain text", actions.asText));
   const scroller = document.createElement("div");
   scroller.className = "table-scroll";
   scroller.tabIndex = 0;
   scroller.setAttribute("role", "grid");
-  scroller.setAttribute("aria-label", `${sheet.name}, editable cells`);
+  scroller.setAttribute("aria-label", `${sheet.name || "Table"}, editable cells`);
   const table = document.createElement("table");
   table.className = "data-table cell-grid";
   const head = document.createElement("thead");
@@ -141,15 +172,20 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
   container.append(bar, scroller, more, note);
 
   const cellAt = (r: number, c: number): HTMLTableCellElement | undefined => body.rows[r - 1]?.cells[c] as HTMLTableCellElement | undefined;
+  const numberOf = (cell: Cell): number | null => {
+    if (typeof cell.value === "number") return cell.value;
+    const number = session.plain && typeof cell.value === "string" ? toNumber(cell.value) : NaN;
+    return Number.isNaN(number) ? null : number;
+  };
   function paint(r: number, c: number) {
     const node = cellAt(r, c);
     if (!node || node.contains(typing)) return;
     const at = { sheet: sheet.name, row: r, col: c };
     const cell = session.cell(at);
     const stale = session.isStale(at);
-    const text = stale ? "in Excel" : displayCell(cell, workbook);
+    const text = stale ? "in Excel" : displayCell(cell, workbook).replace(/\r?\n|\r/g, "↵");
     node.textContent = text;
-    node.className = [typeof cell?.value === "number" ? "num" : "", stale ? "stale" : "", cell?.error ? "error" : "", cell?.formula !== undefined ? "calculated" : ""].filter(Boolean).join(" ");
+    node.className = [cell && numberOf(cell) !== null ? "num" : "", stale ? "stale" : "", cell?.error ? "error" : "", cell?.formula !== undefined ? "calculated" : ""].filter(Boolean).join(" ");
     node.title = stale ? "Excel calculates this cell when it opens the file" : text.length > 24 ? text : "";
   }
   function drawHead() {
@@ -213,6 +249,7 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
     formula.value = session.input({ sheet: sheet.name, row, col });
     keepInView(cellAt(endRow, endCol));
     status();
+    remember();
   }
   function keepInView(node: HTMLElement | undefined) {
     if (!node) return;
@@ -224,15 +261,16 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
     if (left < scroller.scrollLeft) scroller.scrollLeft = left;
     else if (node.offsetLeft + node.offsetWidth > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = node.offsetLeft + node.offsetWidth - scroller.clientWidth;
   }
+  const remember = () => { if (scroller.isConnected) places.set(place, { row, col, top: scroller.scrollTop, left: scroller.scrollLeft }); };
   function status() {
     undo.disabled = !session.canUndo;
     redo.disabled = !session.canRedo;
     const { top, bottom, left, right } = area();
     const numbers: number[] = [];
-    if (top !== bottom || left !== right) for (const [r, line] of sheet.rows) if (r >= top && r <= bottom) for (const [c, cell] of line) if (c >= left && c <= right && typeof cell.value === "number") numbers.push(cell.value);
+    if (top !== bottom || left !== right) for (const [r, line] of sheet.rows) if (r >= top && r <= bottom) for (const [c, cell] of line) { const number = c >= left && c <= right ? numberOf(cell) : null; if (number !== null) numbers.push(number); }
     const sum = numbers.reduce((total, value) => total + value, 0);
     note.textContent = [
-      numbers.length ? `Sum ${Number(sum.toPrecision(12)).toLocaleString("en-US", { maximumFractionDigits: 4 })} · Average ${(sum / numbers.length).toLocaleString("en-US", { maximumFractionDigits: 4 })} · Count ${numbers.length}` : "Type to replace a cell, Enter or F2 to edit it, = for a formula. Formatting, charts and everything else in the file stay as they are",
+      numbers.length ? `Sum ${Number(sum.toPrecision(12)).toLocaleString("en-US", { maximumFractionDigits: 4 })} · Average ${(sum / numbers.length).toLocaleString("en-US", { maximumFractionDigits: 4 })} · Count ${numbers.length}` : session.plain ? "Click a cell and type; Enter or F2 edits what is there" : "Click a cell and type; Enter or F2 edits what is there, = starts a formula. Formatting, charts and everything else in the file stay as they are",
       session.staleCount ? `${session.staleCount} cell${session.staleCount === 1 ? "" : "s"} marked “in Excel” will be calculated when Excel opens the file` : "",
     ].filter(Boolean).join(" · ") + ".";
   }
@@ -245,6 +283,8 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
     actions.changed();
   }
   function travel(touched: { sheet: string; row: number; col: number }[]) { after(touched); select(row, col); scroller.focus(); }
+  /** A cell's contents as they read some rows and columns away. */
+  const moved = (text: string, rows: number, cols: number) => !session.plain && text.startsWith("=") ? `=${shiftFormula(text.slice(1), rows, cols)}` : text;
   /** Types text into cells; says why and changes nothing when it cannot. */
   function commit(edits: Edit[]): boolean {
     try { after(session.edit(edits)); return true; }
@@ -263,12 +303,15 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
     if (refused) { actions.notice(refused); return; }
     select(row, col);
     const node = cellAt(row, col)!;
-    const input = document.createElement("input");
+    const input = document.createElement("textarea");
     input.className = "cell-input";
     input.setAttribute("aria-label", `${cellName(row, col)} contents`);
     input.spellcheck = false;
     input.value = start ?? session.input({ sheet: sheet.name, row, col });
+    const fit = () => { input.rows = input.value.split("\n").length; input.style.width = `${Math.min(60, Math.max(8, ...input.value.split("\n").map((line) => line.length + 2)))}ch`; };
+    fit();
     typing = input;
+    pointing = null;
     node.replaceChildren(input);
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
@@ -277,14 +320,19 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
       if (typing !== input) return true;
       if (keep && !commit([{ sheet: sheet.name, row: r, col: c, text: input.value }])) { input.focus(); return false; }
       typing = null;
+      pointing = null;
       paint(r, c);
       return true;
     };
-    input.addEventListener("input", () => { formula.value = input.value; });
+    settle = () => finish(true);
+    input.addEventListener("input", () => { pointing = null; formula.value = input.value; fit(); });
     input.addEventListener("keydown", (event) => {
       event.stopPropagation();
       if (event.isComposing) return;
-      const move = event.key === "Enter" ? [event.shiftKey ? -1 : 1, 0] : event.key === "Tab" ? [0, event.shiftKey ? -1 : 1] : null;
+      if (event.key === "Enter" && event.altKey) { event.preventDefault(); input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end"); input.dispatchEvent(new Event("input")); return; }
+      // Typed over a cell, the arrows go on to the next one; editing what was there, or a formula, they move in the text.
+      const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+      const move = start !== undefined && !(input.value.startsWith("=") && !session.plain) && !event.shiftKey && !event.ctrlKey && !event.metaKey && arrows[event.key] ? arrows[event.key]! : event.key === "Enter" ? [event.shiftKey ? -1 : 1, 0] : event.key === "Tab" ? [0, event.shiftKey ? -1 : 1] : null;
       if (move || event.key === "Escape") {
         event.preventDefault();
         if (!finish(!!move)) return;
@@ -299,7 +347,8 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
   formula.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { commit([{ sheet: sheet.name, row, col, text: formula.value }]); return; }
     event.stopPropagation();
-    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); if (commit([{ sheet: sheet.name, row, col, text: formula.value }])) { select(row + 1, col); scroller.focus({ preventScroll: true }); } }
+    if (event.key === "Enter" && !event.altKey && !event.isComposing) { event.preventDefault(); if (commit([{ sheet: sheet.name, row, col, text: formula.value }])) { select(row + 1, col); scroller.focus({ preventScroll: true }); } }
+    if (event.key === "Enter" && event.altKey) { event.preventDefault(); formula.setRangeText("\n", formula.selectionStart, formula.selectionEnd, "end"); }
     if (event.key === "Escape") { event.preventDefault(); select(row, col); scroller.focus({ preventScroll: true }); }
   });
   formula.addEventListener("change", () => { if (document.activeElement !== formula && formula.value !== session.input({ sheet: sheet.name, row, col })) commit([{ sheet: sheet.name, row, col, text: formula.value }]); });
@@ -312,6 +361,15 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
       const letter = key.toLowerCase();
       if (letter === "z" || letter === "y") travel(letter === "y" || event.shiftKey ? session.redo() : session.undo());
       else if (letter === "a") { row = col = 1; select(Math.max(1, sheet.lastRow), Math.max(1, sheet.lastCol), true); }
+      else if (letter === "d") {
+        // Fill down: the top row of the selection, or the cell above a single one.
+        const { top, bottom, left, right } = area();
+        const from = top === bottom ? top - 1 : top;
+        const edits: Edit[] = [];
+        if (from > 0) for (let r = from + 1; r <= bottom; r++) for (let c = left; c <= right; c++) edits.push({ sheet: sheet.name, row: r, col: c, text: moved(session.input({ sheet: sheet.name, row: from, col: c }), r - from, 0) });
+        commit(edits);
+        select(endRow, endCol, true);
+      }
       else if (key === "Home") select(1, 1);
       else if (key === "End") select(Math.max(1, sheet.lastRow), Math.max(1, sheet.lastCol));
       else return;
@@ -332,49 +390,82 @@ function editGrid(container: HTMLElement, session: WorkbookSession, sheet: Sheet
     event.preventDefault();
     event.stopPropagation();
   });
-  const place = (event: Event): [number, number] | null => {
+  const placeOf = (event: Event): [number, number] | null => {
     const node = (event.target as Element).closest("td");
     return node ? [(node.parentElement as HTMLTableRowElement).sectionRowIndex + 1, node.cellIndex] : null;
   };
+  /** In a formula waiting for a value, a click (or a drag) on cells writes their reference. */
+  function point([r, c]: [number, number], event: PointerEvent): boolean {
+    const input = typing!;
+    if (session.plain || !input.value.startsWith("=")) return false;
+    const before = input.value.slice(0, pointing?.from ?? input.selectionStart);
+    if (!pointing && !/[=(,+\-*/^&<>:;]\s*$/.test(before)) return false;
+    event.preventDefault();
+    const at = pointing = { from: before.length, row: r, col: c };
+    const rest = input.value.slice(input.selectionEnd);
+    const write = (y: number, x: number) => {
+      const ref = y === at.row && x === at.col ? cellName(y, x) : `${cellName(Math.min(y, at.row), Math.min(x, at.col))}:${cellName(Math.max(y, at.row), Math.max(x, at.col))}`;
+      input.value = `${before}${ref}${rest}`;
+      input.setSelectionRange(before.length + ref.length, before.length + ref.length);
+      formula.value = input.value;
+      input.style.width = `${Math.min(60, input.value.length + 2)}ch`;
+    };
+    write(r, c);
+    const drag = (moved: PointerEvent) => { const to = placeOf(moved); if (to && typing === input) write(to[0], to[1]); };
+    scroller.addEventListener("pointermove", drag);
+    window.addEventListener("pointerup", () => scroller.removeEventListener("pointermove", drag), { once: true });
+    return true;
+  }
   scroller.addEventListener("pointerdown", (event) => {
-    const at = place(event);
-    if (!at || event.button || (event.target as Element).closest("input")) return;
-    if (typing) typing.blur();
+    const at = placeOf(event);
+    if (!at || event.button || (event.target as Element).closest("textarea")) return;
+    if (typing && point(at, event)) return;
+    // A value that was refused is still being typed.
+    if (typing && !settle()) { event.preventDefault(); return; }
     select(at[0], at[1], event.shiftKey);
     if (event.pointerType !== "mouse") return;
-    const drag = (moved: PointerEvent) => { const to = place(moved); if (to && (to[0] !== endRow || to[1] !== endCol)) select(to[0], to[1], true); };
+    const drag = (moved: PointerEvent) => { const to = placeOf(moved); if (to && (to[0] !== endRow || to[1] !== endCol)) select(to[0], to[1], true); };
     scroller.addEventListener("pointermove", drag);
     window.addEventListener("pointerup", () => scroller.removeEventListener("pointermove", drag), { once: true });
   });
-  scroller.addEventListener("dblclick", (event) => { if (place(event) && !(event.target as Element).closest("input")) type(); });
+  scroller.addEventListener("dblclick", (event) => { if (!typing && placeOf(event)) type(); });
   const copy = (event: ClipboardEvent) => {
     if (typing) return;
     const { top, bottom, left, right } = area();
     const lines: string[] = [];
     for (let r = top; r <= Math.min(bottom, Math.max(top, sheet.lastRow)); r++) lines.push(Array.from({ length: right - left + 1 }, (_, i) => displayCell(session.cell({ sheet: sheet.name, row: r, col: left + i }), workbook).replace(/[\t\r\n]+/g, " ")).join("\t"));
-    event.clipboardData?.setData("text/plain", lines.join("\n"));
+    const text = lines.join("\n");
+    copied = { text, row: top, col: left, inputs: lines.map((_, i) => Array.from({ length: right - left + 1 }, (_, c) => session.input({ sheet: sheet.name, row: top + i, col: left + c }))) };
+    event.clipboardData?.setData("text/plain", text);
     event.preventDefault();
   };
   scroller.addEventListener("copy", copy);
   scroller.addEventListener("cut", (event) => { if (typing) return; copy(event); commit(editsOver(() => "")); });
+  scroller.addEventListener("scroll", () => remember(), { passive: true });
   scroller.addEventListener("paste", (event) => {
     if (typing) return;
     const text = event.clipboardData?.getData("text/plain") ?? "";
     event.preventDefault();
     if (!text) return;
     const { top, left, bottom, right } = area();
-    const records = text.replace(/\r?\n$/, "").split(/\r?\n/).length === 1 && !text.includes("\t") ? [[text.replace(/\r?\n$/, "")]] : parseRecords(text, "\t");
+    // Cells copied here come with their formulas, moved the way Excel moves them, and every digit.
+    const own = copied?.text === text ? copied : null;
+    const records = own ? own.inputs : text.replace(/\r?\n$/, "").split(/\r?\n/).length === 1 && !text.includes("\t") ? [[text.replace(/\r?\n$/, "")]] : parseRecords(text, "\t");
     if (records.length * Math.max(...records.map((record) => record.length)) > 200_000) { actions.notice("That is more than 200,000 cells; paste it in smaller pieces."); return; }
     // One value fills the whole selection; a block goes in as it is.
     const single = records.length === 1 && records[0]!.length === 1;
-    const edits = single ? editsOver(() => records[0]![0]!) : records.flatMap((record, r) => record.map((value, c) => ({ sheet: sheet.name, row: top + r, col: left + c, text: value })));
+    const given = (value: string, r: number, c: number) => own ? moved(value, r - own.row, c - own.col) : value;
+    const edits = single ? editsOver((r, c) => given(records[0]![0]!, r, c)) : records.flatMap((record, r) => record.map((value, c) => ({ sheet: sheet.name, row: top + r, col: left + c, text: own ? moved(value, top - own.row, left - own.col) : value })));
     reach(Math.max(bottom, top + records.length - 1), Math.max(right, left + Math.max(...records.map((record) => record.length)) - 1));
-    if (commit(edits) && !single) { select(top, left); select(top + records.length - 1, left + Math.max(...records.map((record) => record.length)) - 1, true); }
+    if (!commit(edits)) return;
+    if (single) select(endRow, endCol, true);
+    else { select(top, left); select(top + records.length - 1, left + Math.max(...records.map((record) => record.length)) - 1, true); }
   });
 
   drawHead();
   drawRows();
-  // Under the letters first, so typing starts where the data does.
-  select(1, 1);
-  scroller.focus({ preventScroll: true });
+  const back = places.get(place);
+  if (back) { reach(back.row, back.col); scroller.scrollTop = back.top; scroller.scrollLeft = back.left; }
+  select(back?.row ?? 1, back?.col ?? 1);
+  if (takeFocus) scroller.focus({ preventScroll: true });
 }
