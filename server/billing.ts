@@ -12,20 +12,21 @@
  * file. A document summary gives it the document, cut to a budget; the first few each
  * week are free (FREE_DOCUMENTS_PER_WEEK), then they are charged like any other.
  *
- * c0mpute writes text summaries; Claude and then OpenAI are the fallbacks, and the only
- * readers of an attached PDF or image, which c0mpute cannot take.
+ * c0mpute writes every summary and answer, and no other provider stands behind it: when it
+ * fails, the person is told and not charged. It reads text only, so a PDF goes as the text
+ * read out of it and a picture cannot be summarized.
  *
  * Every summary is kept per account, keyed by a hash of exactly what the model was given,
  * so the same document (or change) asked for again is answered from the cache: no call,
  * no charge, no free summary used. A kept summary can be read aloud (ElevenLabs); its
  * audio is kept too, so it is paid for once and replays free.
  */
-import Anthropic from "@anthropic-ai/sdk";
 import type { C0mputeProvider } from "@profullstack/ai-providers";
 import { createHash } from "node:crypto";
 import { diffLines, type Diff } from "../src/diff.ts";
 import { binaryType } from "../src/code.ts";
 import { documentText, extractable } from "./extract.ts";
+import { pdfText } from "./read.ts";
 import { HttpError, id, now, type Store, type User } from "./store.ts";
 import { chooseTables, findTables, wantsWorkbook, workbookAnswer } from "./workbook.ts";
 
@@ -45,20 +46,13 @@ const ARM_NAMES = Object.keys(ARMS) as Arm[];
 
 /** How a c0mpute answer is recorded: the peer model varies by node, the price does not. */
 export const C0MPUTE_MODEL = "c0mpute";
-/** Micro-dollars per token for each model the summaries may use (Anthropic list prices). */
+/** Micro-dollars per token for each model the summaries may use . */
 export const MODEL_PRICES: Record<string, { input: number; output: number }> = {
-  "claude-opus-5-5": { input: 4, output: 20 },
-  "claude-sonnet-5-5": { input: 2, output: 10 },
-  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
-  // The OpenAI fallback (OpenAI list prices).
-  "gpt-5.2": { input: 1.75, output: 14 },
-  "gpt-5-mini": { input: 0.25, output: 2 },
   // c0mpute bills per job. Rates fitted to its ledger on 2026-11-07: about 40 micro-dollars
   // for a short answer, 527 for 4,700 tokens.
   [C0MPUTE_MODEL]: { input: 0.05, output: 0.11 },
 };
-export const DEFAULT_MODEL = "claude-opus-5-5";
-export const DEFAULT_OPENAI_MODEL = "gpt-5.2";
+export const DEFAULT_MODEL = C0MPUTE_MODEL;
 /** Whole-document summaries each account gets free per week (Monday 00:00 UTC to the next). */
 export const FREE_DOCUMENTS_PER_WEEK = 10;
 /** Ask AI questions each account gets free per UTC day. */
@@ -70,12 +64,8 @@ export const MAX_QUESTION_CHARS = 4_000;
 export const MAX_ASK_TURNS = 10;
 /** Longest text sent per side, and the most of the diff the model is shown. */
 export const MAX_SOURCE = 400 * 1024;
-/** The largest PDF or office file a summary reads, and the largest image (the models' own per-image cap). */
+/** The largest PDF or office file a summary reads. */
 export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
-export const MAX_IMAGE_BYTES = 3_750_000;
-/** Images the models read as they are; the editor converts any other kind to PNG first. */
-export const MODEL_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const MAX_OUTPUT_TOKENS = 2_000;
 /** What c0mpute reads in one call; a node read 40,000 characters and answered in a minute (measured 2026-12-24). */
 export const C0MPUTE_MAX_PROMPT_CHARS = 40_000;
 /** A document or a diff in a summary, leaving room for its heading, so c0mpute can always take it. */
@@ -85,12 +75,10 @@ const C0MPUTE_TIMEOUT_MS = 270_000;
 
 export type Usage = { input_tokens: number; output_tokens: number };
 /**
- * One model call: the prompt in, the text and token usage out, and which model answered
- * (so the price follows the fallback). Injected so tests never call the API.
+ * One model call: the prompt in, the text and token usage out, and which model answered.
+ * Injected so tests never call the API.
  */
-export type Summarize = (system: string, prompt: string, attachment?: Attachment) => Promise<{ text: string; usage: Usage; refused: boolean; model?: string }>;
-/** A PDF or image the model reads itself, sent beside the prompt as base64. */
-export type Attachment = { mime: string; data: string; name: string };
+export type Summarize = (system: string, prompt: string) => Promise<{ text: string; usage: Usage; refused: boolean; model?: string }>;
 
 /** Text to speech: the words in, MP3 bytes out. Injected so tests never call the API. */
 export type Speak = (text: string) => Promise<Uint8Array>;
@@ -120,62 +108,12 @@ export function spokenText(summary: string): string {
   return summary.replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, "").replace(/\n{2,}/g, "\n").trim().slice(0, MAX_SPOKEN);
 }
 
-export function anthropicSummarizer(apiKey: string, model: string): Summarize {
-  const client = new Anthropic({ apiKey });
-  return async (system, prompt, attachment) => {
-    const file = attachment && (attachment.mime === "application/pdf"
-      ? { type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data: attachment.data } }
-      : { type: "image" as const, source: { type: "base64" as const, media_type: attachment.mime as "image/png", data: attachment.data } });
-    const response = await client.messages.create({
-      model,
-      max_tokens: MAX_OUTPUT_TOKENS,
-      // A short abstract of a diff is simple work; low effort keeps the cost (and price) small.
-      output_config: { effort: "low" },
-      system,
-      messages: [{ role: "user", content: file ? [file, { type: "text", text: prompt }] : prompt }],
-    });
-    const text = response.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("").trim();
-    return { text, usage: response.usage, refused: response.stop_reason === "refusal", model };
-  };
-}
-
-/** The same call on OpenAI's chat completions; current models take max_completion_tokens, not max_tokens. */
-export function openaiSummarizer(apiKey: string, model: string, fetchImpl: typeof fetch = fetch): Summarize {
-  return async (system, prompt, attachment) => {
-    const url = attachment && `data:${attachment.mime};base64,${attachment.data}`;
-    const file = attachment && (attachment.mime === "application/pdf"
-      ? { type: "file", file: { filename: attachment.name, file_data: url } }
-      : { type: "image_url", image_url: { url } });
-    const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        max_completion_tokens: MAX_OUTPUT_TOKENS,
-        reasoning_effort: "low",
-        messages: [{ role: "system", content: system }, { role: "user", content: file ? [file, { type: "text", text: prompt }] : prompt }],
-      }),
-    });
-    if (!response.ok) throw new Error(`OpenAI ${response.status}: ${(await response.text()).slice(0, 300)}`);
-    const data = await response.json() as { choices?: { message?: { content?: string | null; refusal?: string | null } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-    const message = data.choices?.[0]?.message;
-    return {
-      text: (message?.content ?? "").trim(),
-      usage: { input_tokens: data.usage?.prompt_tokens ?? 0, output_tokens: data.usage?.completion_tokens ?? 0 },
-      refused: !!message?.refusal,
-      model,
-    };
-  };
-}
-
 /**
- * The same call on c0mpute, for what a peer node can finish inside nginx's 300 s read
- * timeout: it writes about 2 tokens a second. Callers cut their text to fit. An attachment or a longer prompt throws, so
- * the fallback chain takes it.
+ * One model call on c0mpute, for what a peer node can finish inside nginx's 300 s read
+ * timeout. Callers cut their text to fit; a longer prompt throws.
  */
 export function c0mputeSummarizer(provider: Pick<C0mputeProvider, "generate">): Summarize {
-  return async (system, prompt, attachment) => {
-    if (attachment) throw new Error("c0mpute reads no attachments");
+  return async (system, prompt) => {
     if (prompt.length > C0MPUTE_MAX_PROMPT_CHARS) throw new Error(`prompt over ${C0MPUTE_MAX_PROMPT_CHARS} characters`);
     const { text, usage } = await provider.generate({ system, user: prompt, maxTokens: C0MPUTE_MAX_OUTPUT_TOKENS, timeoutMs: C0MPUTE_TIMEOUT_MS });
     return {
@@ -184,22 +122,6 @@ export function c0mputeSummarizer(provider: Pick<C0mputeProvider, "generate">): 
       refused: false,
       model: C0MPUTE_MODEL,
     };
-  };
-}
-
-/**
- * Tries each provider in turn and returns the first answer. A failed call (no credits,
- * an outage, a bad key) moves on to the next; the reason is logged server-side only.
- */
-export function fallbackSummarizer(providers: { name: string; summarize: Summarize }[]): Summarize | null {
-  if (!providers.length) return null;
-  return async (system, prompt, attachment) => {
-    let last: unknown;
-    for (const provider of providers) {
-      try { return await provider.summarize(system, prompt, attachment); }
-      catch (error) { last = error; console.error(`summary: ${provider.name} failed:`, error instanceof Error ? error.message : error); }
-    }
-    throw last;
   };
 }
 
@@ -276,13 +198,6 @@ export function documentPrompt(path: string, text: string, note = ""): string {
   const body = text.length > MAX_PROMPT_CHARS ? text.slice(0, MAX_PROMPT_CHARS) : text;
   const cut = body.length < text.length ? `\n\n(Only the first ${MAX_PROMPT_CHARS.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters are shown.)` : "";
   return `File: ${path}\n${note ? `(${note})\n` : ""}\n${body}${cut}\n`;
-}
-
-/** The prompt beside an attached PDF or image: its name, and what to do with a picture. */
-export function attachmentPrompt(path: string, mime: string): string {
-  return mime === "application/pdf"
-    ? `File: ${path}\n\nSummarize the attached PDF.`
-    : `File: ${path}\n\nThe attached image is the document. Describe what it shows, and summarize any text, chart or diagram in it.`;
 }
 
 /** The Monday 00:00 UTC that starts the free week holding `at`. */
@@ -400,11 +315,11 @@ export class Billing {
   }
 
   /** One model call at a time per account (two cannot spend one balance); a failure or a refusal is never charged. */
-  private async call(user: User, system: string, text: string, what: "summary" | "answer", attachment?: Attachment, refusal = "this") {
+  private async call(user: User, system: string, text: string, what: "summary" | "answer", refusal = "this") {
     if (this.running.has(user.id)) throw new HttpError(429, `A${what === "answer" ? "n" : ""} ${what} is already being written for this account.`);
     this.running.add(user.id);
     let result: Awaited<ReturnType<Summarize>>;
-    try { result = await this.summarize!(system, text, attachment); }
+    try { result = await this.summarize!(system, text); }
     catch { throw new HttpError(502, `The ${what} could not be written. You were not charged; try again.`); }
     finally { this.running.delete(user.id); }
     // A declined request is not the customer's to pay for.
@@ -488,11 +403,9 @@ export class Billing {
   }
 
   /** A rough upper bound for one summary, so an empty balance is refused before the call. */
-  estimate(arm: Arm, promptText: string, system = SYSTEM, attachment?: Attachment): number {
+  estimate(arm: Arm, promptText: string, system = SYSTEM): number {
     const price = MODEL_PRICES[this.model] ?? MODEL_PRICES[DEFAULT_MODEL]!;
-    // An image is about 1,600 tokens; a PDF is read as text plus a picture of each page, roughly a token per 20 bytes.
-    const attached = !attachment ? 0 : attachment.mime === "application/pdf" ? Math.ceil(attachment.data.length * 3 / 4 / 20) : 1_600;
-    return priceMicros((Math.ceil((promptText.length + system.length) / 3) + attached) * price.input + 400 * price.output, arm);
+    return priceMicros(Math.ceil((promptText.length + system.length) / 3) * price.input + 400 * price.output, arm);
   }
 
   async summary(user: User, args: Record<string, unknown>) {
@@ -511,8 +424,8 @@ export class Billing {
   /**
    * A summary of a whole document; free while this week's allowance lasts, then from the
    * balance. Text arrives as `text`; a file as base64 `data` (with `mime`, or a name that
-   * says what it is): a PDF or image goes to the model as it is, an office document or
-   * e-book as the text read out of it.
+   * says what it is) as the text read out of it. A picture has none, and c0mpute reads
+   * text only, so an image is refused.
    */
   async documentSummary(user: User, args: Record<string, unknown>) {
     if (!this.summarize) throw new HttpError(503, "AI summaries are not configured on this server.");
@@ -531,13 +444,15 @@ export class Billing {
     const size = Math.floor(data.length * 3 / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
     if (size > MAX_DOCUMENT_BYTES) throw new HttpError(413, `A file may be up to ${MAX_DOCUMENT_BYTES / 1024 / 1024} MB for a summary.`);
     const mime = typeof args.mime === "string" && args.mime ? args.mime.split(";")[0]!.trim().toLowerCase() : binaryType(path)?.mime ?? "";
-    if (mime === "application/pdf" || mime.startsWith("image/")) {
-      if (mime !== "application/pdf" && !MODEL_IMAGES.has(mime)) throw new HttpError(415, "Images are read as PNG, JPEG, GIF or WebP; convert this one first.");
-      if (mime !== "application/pdf" && size > MAX_IMAGE_BYTES) throw new HttpError(413, "An image may be up to 3.75 MB for a summary; scale it down first.");
-      const attachment = { mime, data, name: path.split("/").at(-1)! };
-      return this.charged(user, path, DOCUMENT_SYSTEM, attachmentPrompt(path, mime), true, "document", attachment);
+    if (mime.startsWith("image/")) throw new HttpError(415, "Image summaries are unavailable: our AI reads text only.");
+    if (mime === "application/pdf") {
+      let pdf: Awaited<ReturnType<typeof pdfText>>;
+      try { pdf = await pdfText(new Uint8Array(Buffer.from(data, "base64"))); }
+      catch { throw new HttpError(422, "This PDF could not be read; it may be damaged or password-protected. You were not charged."); }
+      if (!pdf.text.trim()) throw new HttpError(422, "No text was found in this PDF; it may be a scan, and our AI reads text only. You were not charged.");
+      return this.charged(user, path, DOCUMENT_SYSTEM, documentPrompt(path, pdf.text, "Text read out of the PDF; layout and images are not included."), true, "document");
     }
-    if (!extractable(path)) throw new HttpError(415, "Summaries read text, PDFs, images, and Word, Excel, PowerPoint, OpenDocument and EPUB files.");
+    if (!extractable(path)) throw new HttpError(415, "Summaries read text, PDFs, and Word, Excel, PowerPoint, OpenDocument and EPUB files.");
     let read: Awaited<ReturnType<typeof documentText>>;
     try { read = await documentText(path, Buffer.from(data, "base64")); }
     catch { throw new HttpError(422, "This file could not be read; it may be damaged or password-protected. You were not charged."); }
@@ -547,10 +462,9 @@ export class Billing {
   }
 
   /** Runs one summary and records it: free (amount 0, no arm) when allowed and one is left, else at the arm's price. */
-  private async charged(user: User, path: string, system: string, text: string, freeAllowed: boolean, kind: "change" | "document", attachment?: Attachment) {
+  private async charged(user: User, path: string, system: string, text: string, freeAllowed: boolean, kind: "change" | "document") {
     const arm = this.arm(user);
     const hash = createHash("sha256").update(system).update("\0").update(text);
-    if (attachment) hash.update("\0").update(attachment.mime).update("\0").update(attachment.data);
     const keyHash = hash.digest("hex");
     const kept = this.store.get<{ id: string; summary: string; model: string }>("SELECT id,summary,model FROM summary_cache WHERE userId=? AND keyHash=?", user.id, keyHash);
     if (kept) {
@@ -558,12 +472,12 @@ export class Billing {
     }
     const exempt = this.exempt(user.id);
     const free = !exempt && freeAllowed && this.free(user.id).left > 0;
-    const estimate = this.estimate(arm, text, system, attachment);
+    const estimate = this.estimate(arm, text, system);
     if (!exempt && !free && this.balance(user.id) < estimate) {
       const used = freeAllowed ? `This week's ${this.freePerWeek} free summaries are used. ` : "";
       throw new HttpError(402, `${used}Not enough balance for a summary (about $${(estimate / 1e6).toFixed(4)}). Top up to continue.`);
     }
-    const result = await this.call(user, system, text, "summary", attachment, `this ${kind}`);
+    const result = await this.call(user, system, text, "summary", `this ${kind}`);
     const model = result.model ?? this.model;
     const cost = costMicros(model, result.usage);
     const charged = free || exempt ? 0 : priceMicros(cost, arm);

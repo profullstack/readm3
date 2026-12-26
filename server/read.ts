@@ -196,7 +196,7 @@ export function htmlToText(html: string): { title: string; text: string } {
   };
 }
 
-async function pdfText(bytes: Uint8Array): Promise<{ title: string; text: string; pages: number }> {
+export async function pdfText(bytes: Uint8Array): Promise<{ title: string; text: string; pages: number }> {
   const { getDocumentProxy, extractText, getMeta } = await import("unpdf");
   let pdf;
   try {

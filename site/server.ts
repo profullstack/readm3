@@ -16,7 +16,7 @@ import { HttpError, Store } from "../server/store.ts";
 import { PASTE_FILE_MAX_BYTES } from "../server/pastes.ts";
 import { createApi } from "../server/api.ts";
 import { CHECKOUT_PATH, createCheckoutPage } from "../server/checkout.ts";
-import { anthropicSummarizer, Billing, c0mputeSummarizer, DEFAULT_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TTS_MODEL, DEFAULT_VOICE, elevenlabsSpeaker, fallbackSummarizer, FREE_DOCUMENTS_PER_WEEK, FREE_QUESTIONS_PER_DAY, openaiSummarizer, TTS_DAILY_CHARS, TTS_MICROS_PER_CHAR, type Speak, type Summarize } from "../server/billing.ts";
+import { Billing, c0mputeSummarizer, DEFAULT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_VOICE, elevenlabsSpeaker, FREE_DOCUMENTS_PER_WEEK, FREE_QUESTIONS_PER_DAY, TTS_DAILY_CHARS, TTS_MICROS_PER_CHAR, type Speak, type Summarize } from "../server/billing.ts";
 import { Payments, paymentOptions, type PaymentOptions } from "../server/payments.ts";
 import { CoinPay } from "../server/coinpay.ts";
 import { applyPass } from "../server/pass.ts";
@@ -153,27 +153,21 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
   );
   const store = new Store(accounts.db);
   // COINPAY_OAUTH_CLIENT_ID/SECRET turn on Sign in with CoinPay; READM3_COINPAY_TRUSTED_CLIENTS lets apps call the API.
-  // C0MPUTE_API_KEY turns on AI summaries of text (C0MPUTE_DISABLED=1 skips it), with
-  // ANTHROPIC_API_KEY (READM3_SUMMARY_MODEL picks the model) and OPENAI_API_KEY
-  // (READM3_OPENAI_MODEL) as fallbacks and the readers of PDFs and images; any one alone works.
+  // C0MPUTE_API_KEY turns on AI summaries and answers (C0MPUTE_DISABLED=1 turns them off), with
+  // no paid provider behind it.
   // READM3_FREE_SUMMARIES_PER_WEEK is the free document allowance (default 10);
   // READM3_FREE_QUESTIONS_PER_DAY the free Ask AI questions per day (default 10).
   // ELEVENLABS_API_KEY turns on Listen (READM3_TTS_VOICE, READM3_TTS_MODEL, READM3_TTS_MICROS_PER_CHAR,
   // READM3_TTS_DAILY_CHARS caps the characters read aloud per day across the server).
   // COINPAY_API_KEY, COINPAY_BUSINESS_ID and COINPAY_WEBHOOK_SECRET open top-ups.
-  const model = process.env.READM3_SUMMARY_MODEL || DEFAULT_MODEL;
-  const openaiModel = process.env.READM3_OPENAI_MODEL || DEFAULT_OPENAI_MODEL;
-  const summarize = options.summarize !== undefined ? options.summarize : fallbackSummarizer([
-    ...process.env.C0MPUTE_API_KEY && !/^(1|true|yes|on)$/i.test(process.env.C0MPUTE_DISABLED ?? "") ? [{ name: "c0mpute", summarize: c0mputeSummarizer(new C0mputeProvider({ apiKey: process.env.C0MPUTE_API_KEY })) }] : [],
-    ...process.env.ANTHROPIC_API_KEY ? [{ name: "anthropic", summarize: anthropicSummarizer(process.env.ANTHROPIC_API_KEY, model) }] : [],
-    ...process.env.OPENAI_API_KEY ? [{ name: "openai", summarize: openaiSummarizer(process.env.OPENAI_API_KEY, openaiModel) }] : [],
-  ]);
+  const summarize = options.summarize !== undefined ? options.summarize
+    : process.env.C0MPUTE_API_KEY && !/^(1|true|yes|on)$/i.test(process.env.C0MPUTE_DISABLED ?? "") ? c0mputeSummarizer(new C0mputeProvider({ apiKey: process.env.C0MPUTE_API_KEY })) : null;
   const freePerWeek = Number(process.env.READM3_FREE_SUMMARIES_PER_WEEK ?? FREE_DOCUMENTS_PER_WEEK);
   const voice = process.env.READM3_TTS_VOICE || DEFAULT_VOICE;
   const speak = options.speak !== undefined ? options.speak
     : process.env.ELEVENLABS_API_KEY ? elevenlabsSpeaker(process.env.ELEVENLABS_API_KEY, voice, process.env.READM3_TTS_MODEL || DEFAULT_TTS_MODEL) : null;
   const setting = (name: string, fallback: number) => { const value = Number(process.env[name] ?? fallback); return Number.isFinite(value) && value >= 0 ? value : fallback; };
-  const billing = new Billing(store, summarize, process.env.ANTHROPIC_API_KEY || !process.env.OPENAI_API_KEY ? model : openaiModel,
+  const billing = new Billing(store, summarize, DEFAULT_MODEL,
     Number.isFinite(freePerWeek) && freePerWeek >= 0 ? freePerWeek : FREE_DOCUMENTS_PER_WEEK,
     speak, { voice, microsPerChar: setting("READM3_TTS_MICROS_PER_CHAR", TTS_MICROS_PER_CHAR), dailyChars: setting("READM3_TTS_DAILY_CHARS", TTS_DAILY_CHARS) });
   billing.freeQuestionsPerDay = setting("READM3_FREE_QUESTIONS_PER_DAY", FREE_QUESTIONS_PER_DAY);
