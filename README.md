@@ -547,16 +547,14 @@ It works on every kind of file, not just text:
 | `POST /api/v1/billing/topups` `{ amountUsd, chain? }` | starts a CoinPay payment, returns `payUrl` |
 | `GET /api/v1/billing/topups/<id>` | `pending` or `paid` |
 | `POST /api/v1/summaries` `{ path, before, after }` | the abstract, `chargedMicros`, new balance |
-| `POST /api/v1/summaries/document` `{ path, text }` or `{ path, data, mime? }` | a summary of a whole document, from its text or from the file as base64 `data` (PDF, PNG/JPEG/GIF/WebP, Office, OpenDocument, EPUB; the type comes from `mime` or the name); `free`, `chargedMicros`, `freeSummaries { perWeek, left, resetsAt }`, new balance |
+| `POST /api/v1/summaries/document` `{ path, text }` or `{ path, data, mime? }` | a summary of a whole document, from its text or from the file as base64 `data` (PDF, Office, OpenDocument, EPUB; the type comes from `mime` or the name); `free`, `chargedMicros`, `freeSummaries { perWeek, left, resetsAt }`, new balance |
 | `POST /api/v1/summaries/<summaryId>/speech` | a kept summary read aloud as `audio/mpeg`; `x-charged-micros` (0 on a replay) and `x-balance-micros` headers |
 | `GET /api/v1/billing/experiment` | admins: per arm accounts, payers, top-ups, summaries, revenue, model cost |
 | `POST /api/v1/billing/coinpay/webhook` | CoinPay's signed webhook (`t=…,v1=` HMAC-SHA256) |
 
-Server configuration: `C0MPUTE_API_KEY` turns text summaries on (`C0MPUTE_DISABLED=1` skips
-it), for prompts up to 40,000 characters. `ANTHROPIC_API_KEY` (`READM3_SUMMARY_MODEL`,
-default `claude-opus-5-5`, run at low effort) and then `OPENAI_API_KEY`
-(`READM3_OPENAI_MODEL`, default `gpt-5.2`) are the fallbacks, and the only readers of PDFs,
-images and longer prompts; any one alone works.
+Server configuration: `C0MPUTE_API_KEY` turns summaries and answers on (`C0MPUTE_DISABLED=1`
+turns them off), for prompts up to 40,000 characters; there is no other provider. It reads
+text only: a PDF is summarized from its text, and images are not summarized.
 `READM3_FREE_SUMMARIES_PER_WEEK` changes the free allowance (default 10).
 `ELEVENLABS_API_KEY` turns Listen on (`READM3_TTS_VOICE`, default Matilda
 `XrExE9yKIg1WjnnlVkGX`; `READM3_TTS_MODEL`, default `eleven_flash_v2_5`;

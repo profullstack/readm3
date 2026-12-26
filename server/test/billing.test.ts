@@ -2,7 +2,7 @@ import { test, expect, describe } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Store, id } from "../store.ts";
 import { createApi } from "../api.ts";
-import { ARMS, attachmentPrompt, Billing, c0mputeSummarizer, costMicros, documentPrompt, elevenlabsSpeaker, fallbackSummarizer, MAX_IMAGE_BYTES, openaiSummarizer, priceMicros, prompt, spokenText, weekStart, type Attachment, type Speak, type Summarize } from "../billing.ts";
+import { ARMS, Billing, c0mputeSummarizer, costMicros, documentPrompt, elevenlabsSpeaker, priceMicros, prompt, spokenText, weekStart, type Speak, type Summarize } from "../billing.ts";
 import { DOCX, zip } from "./zip.ts";
 import { Payments, verifySignature } from "../payments.ts";
 import { diffLines } from "../../src/diff.ts";
@@ -17,7 +17,7 @@ function sign(body: string, at = Math.floor(Date.now() / 1000)) {
 
 async function fixture(summarize: Summarize | null = async () => ({ text: "Ports changed.", usage: { input_tokens: 1000, output_tokens: 100 }, refused: false })) {
   const store = new Store(":memory:");
-  const billing = new Billing(store, summarize, "claude-opus-5-5");
+  const billing = new Billing(store, summarize, "c0mpute");
   const payments = new Payments(store, billing, { apiKey: API_KEY, businessId: "biz_1", webhookSecret: SECRET, url: "http://coinpay.test" });
   const api = createApi(store, "http://localhost", undefined, { billing, payments });
   const { user, token } = await verifiedAccount(store, `Ada${id().slice(0, 6)}`);
@@ -36,10 +36,10 @@ async function fixture(summarize: Summarize | null = async () => ({ text: "Ports
 
 describe("pricing", () => {
   test("a charge is the model's cost times the account's arm, rounded up to a micro-dollar", () => {
-    const cost = costMicros("claude-opus-5-5", { input_tokens: 1000, output_tokens: 100 });
-    expect(cost).toBe(1000 * 4 + 100 * 20);
-    expect(priceMicros(cost, "2x")).toBe(12000);
-    expect(priceMicros(cost, "4x")).toBe(24000);
+    const cost = costMicros("c0mpute", { input_tokens: 1000, output_tokens: 100 });
+    expect(cost).toBeCloseTo(1000 * 0.05 + 100 * 0.11);
+    expect(priceMicros(cost, "2x")).toBe(122);
+    expect(priceMicros(cost, "4x")).toBe(244);
     expect(priceMicros(1.2, "2x")).toBe(3);
   });
 
@@ -80,7 +80,7 @@ describe("summaries", () => {
     const done = await f.call("summaries", "POST", args, f.auth);
     expect(done.status).toBe(200);
     expect(done.data.summary).toBe("Ports changed.");
-    expect(done.data.chargedMicros).toBe(6000 * ARMS[done.data.arm as keyof typeof ARMS]);
+    expect(done.data.chargedMicros).toBe(61 * ARMS[done.data.arm as keyof typeof ARMS]);
     expect(done.data.balanceMicros).toBe(1_000_000 - done.data.chargedMicros);
     const account = await f.call("billing", "GET", undefined, f.auth);
     expect(account.data.arm).toBe(done.data.arm);
@@ -139,7 +139,7 @@ describe("document summaries", () => {
     const paid = await f.call("summaries/document", "POST", args, f.auth);
     expect(paid.status).toBe(200);
     expect(paid.data.free).toBe(false);
-    expect(paid.data.chargedMicros).toBe(priceMicros(costMicros("claude-opus-5-5", { input_tokens: 1000, output_tokens: 100 }), paid.data.arm));
+    expect(paid.data.chargedMicros).toBe(priceMicros(costMicros("c0mpute", { input_tokens: 1000, output_tokens: 100 }), paid.data.arm));
     expect(f.billing.balance(f.user.id)).toBe(1_000_000 - paid.data.chargedMicros);
     // Free summaries carry no arm, so the experiment counts only paid ones.
     expect(f.billing.experiment().reduce((n, arm) => n + arm.summaries, 0)).toBe(1);
@@ -170,7 +170,7 @@ describe("document summaries", () => {
 describe("kept summaries and Listen", () => {
   async function listening(speak: Speak, speech = { voice: "v", microsPerChar: 100, dailyChars: 5_000 }) {
     const f = await fixture();
-    const billing = new Billing(f.store, async () => ({ text: "- Ships Friday.\n- Budget $4,200.", usage: { input_tokens: 1000, output_tokens: 100 }, refused: false }), "claude-opus-5-5", 10, speak, speech);
+    const billing = new Billing(f.store, async () => ({ text: "- Ships Friday.\n- Budget $4,200.", usage: { input_tokens: 1000, output_tokens: 100 }, refused: false }), "c0mpute", 10, speak, speech);
     const api = createApi(f.store, "http://localhost", undefined, { billing, payments: f.payments });
     const post = async (route: string, data?: unknown, auth: Record<string, string> = f.auth) => (await api(new Request(`http://localhost/api/v1/${route}`, {
       method: "POST", headers: { ...(data ? { "content-type": "application/json" } : {}), ...auth }, body: data ? JSON.stringify(data) : undefined,
@@ -268,23 +268,23 @@ describe("kept summaries and Listen", () => {
 describe("file summaries", () => {
   const base64 = (bytes: Uint8Array | string) => Buffer.from(bytes).toString("base64");
 
-  test("a PDF and an image go to the model as attachments; a Word file goes as its text", async () => {
-    const calls: { prompt: string; attachment?: Attachment }[] = [];
-    const f = await fixture(async (_system, prompt, attachment) => { calls.push({ prompt, attachment }); return { text: "A plan.", usage: { input_tokens: 2000, output_tokens: 100 }, refused: false }; });
-    const pdf = base64("%PDF-1.7 fake");
-    const done = await f.call("summaries/document", "POST", { path: "docs/plan.pdf", data: pdf }, f.auth);
+  /** A one-page PDF that says `line` (or nothing). */
+  const pdfOf = (line: string) => {
+    const stream = line ? `BT /F1 12 Tf 10 50 Td (${line}) Tj ET` : "";
+    return `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n4 0 obj<</Length ${stream.length}>>stream\n${stream}\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n`;
+  };
+
+  test("a PDF and a Word file go to the model as their text", async () => {
+    const calls: string[] = [];
+    const f = await fixture(async (_system, prompt) => { calls.push(prompt); return { text: "A plan.", usage: { input_tokens: 2000, output_tokens: 100 }, refused: false }; });
+    const done = await f.call("summaries/document", "POST", { path: "docs/plan.pdf", data: base64(pdfOf("Ship the boat on Friday")) }, f.auth);
     expect(done.status).toBe(200);
     expect(done.data.free).toBe(true);
-    expect(calls[0]!.attachment).toEqual({ mime: "application/pdf", data: pdf, name: "plan.pdf" });
-    expect(calls[0]!.prompt).toBe(attachmentPrompt("docs/plan.pdf", "application/pdf"));
-    expect((await f.call("summaries/document", "POST", { path: "shot.webp", mime: "image/webp", data: base64("RIFF") }, f.auth)).status).toBe(200);
-    expect(calls[1]!.attachment!.mime).toBe("image/webp");
-    expect(calls[1]!.prompt).toContain("Describe what it shows");
+    expect(calls[0]).toContain("Ship the boat on Friday");
     expect((await f.call("summaries/document", "POST", { path: "plan.docx", data: base64(DOCX) }, f.auth)).status).toBe(200);
-    expect(calls[2]!.attachment).toBeUndefined();
-    expect(calls[2]!.prompt).toContain("Budget: $4,200 & rising");
-    expect(calls[2]!.prompt).toContain("Text read out of the file");
-    expect(f.billing.free(f.user.id).left).toBe(7);
+    expect(calls[1]).toContain("Budget: $4,200 & rising");
+    expect(calls[1]).toContain("Text read out of the file");
+    expect(f.billing.free(f.user.id).left).toBe(8);
   });
 
   test("unreadable, unsupported and oversized files are refused before any charge", async () => {
@@ -296,53 +296,11 @@ describe("file summaries", () => {
     expect((await post({ path: "a.pdf", data: "not base64!" })).status).toBe(400);
     expect((await post({ path: "a.docx", data: base64("garbage") })).status).toBe(422);
     expect((await post({ path: "a.docx", data: base64(zip({ "word/document.xml": "<w:document/>" })) })).status).toBe(422);
-    expect((await post({ path: "big.png", data: base64(new Uint8Array(MAX_IMAGE_BYTES + 1)) })).status).toBe(413);
+    expect((await post({ path: "a.pdf", data: base64("%PDF-1.7 fake") })).status).toBe(422);
+    expect((await post({ path: "scan.pdf", data: base64(pdfOf("")) })).data.error).toContain("No text was found");
+    expect((await post({ path: "shot.png", data: base64("PNG") })).data.error).toContain("Image summaries are unavailable");
     expect(called).toBe(0);
     expect(f.billing.free(f.user.id).left).toBe(10);
-  });
-
-  test("a paid PDF is estimated from its size, so a thin balance is refused before the call", async () => {
-    const f = await fixture();
-    for (let i = 0; i < 10; i++) f.store.run("INSERT INTO billing_ledger (id,userId,kind,amountMicros,ref,arm,detail,createdAt) VALUES (?,?,?,?,?,NULL,'{}',?)", id(), f.user.id, "charge", 0, `free-summary:${id()}`, new Date().toISOString());
-    f.billing.credit(f.user.id, 100_000, "test:pdf", "test");
-    const pdf = (bytes: number) => ({ path: "a.pdf", data: Buffer.alloc(bytes, 1).toString("base64") });
-    const large = await f.call("summaries/document", "POST", pdf(3_000_000), f.auth);
-    expect(large.status).toBe(402);
-    expect((await f.call("summaries/document", "POST", pdf(3_000), f.auth)).status).toBe(200);
-  });
-
-  test("the OpenAI fallback sends a PDF as a file part and an image as an image part", async () => {
-    const bodies: any[] = [];
-    const fakeFetch = (async (_url: string, init: RequestInit) => {
-      bodies.push(JSON.parse(String(init.body)));
-      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
-    }) as unknown as typeof fetch;
-    const openai = openaiSummarizer("sk-test", "gpt-5.2", fakeFetch);
-    await openai("sys", "doc", { mime: "application/pdf", data: "QUJD", name: "a.pdf" });
-    await openai("sys", "img", { mime: "image/png", data: "QUJD", name: "a.png" });
-    expect(bodies[0].messages[1].content).toEqual([{ type: "file", file: { filename: "a.pdf", file_data: "data:application/pdf;base64,QUJD" } }, { type: "text", text: "doc" }]);
-    expect(bodies[1].messages[1].content[0]).toEqual({ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } });
-  });
-});
-
-describe("providers", () => {
-  test("Claude first, OpenAI when Claude fails, and the price follows the model that answered", async () => {
-    const claude: Summarize = async () => { throw new Error("credit balance is too low"); };
-    const calls: any[] = [];
-    const fakeFetch = (async (url: string, init: RequestInit) => {
-      calls.push({ url, body: JSON.parse(String(init.body)) });
-      return new Response(JSON.stringify({ choices: [{ message: { content: " Notes. " } }], usage: { prompt_tokens: 1000, completion_tokens: 100 } }));
-    }) as unknown as typeof fetch;
-    const chain = fallbackSummarizer([{ name: "anthropic", summarize: claude }, { name: "openai", summarize: openaiSummarizer("sk-test", "gpt-5.2", fakeFetch) }])!;
-    const result = await chain("sys", "doc");
-    expect(result).toEqual({ text: "Notes.", usage: { input_tokens: 1000, output_tokens: 100 }, refused: false, model: "gpt-5.2" });
-    expect(calls[0].url).toBe("https://api.openai.com/v1/chat/completions");
-    expect(calls[0].body.max_completion_tokens).toBeGreaterThan(0);
-    expect(calls[0].body.messages[0]).toEqual({ role: "system", content: "sys" });
-    expect(costMicros("gpt-5.2", result.usage)).toBe(1000 * 1.75 + 100 * 14);
-    expect(fallbackSummarizer([])).toBeNull();
-    const failing = openaiSummarizer("sk-test", "gpt-5.2", (async () => new Response("{\"error\":\"insufficient_quota\"}", { status: 429 })) as unknown as typeof fetch);
-    await expect(fallbackSummarizer([{ name: "anthropic", summarize: claude }, { name: "openai", summarize: failing }])!("s", "d")).rejects.toThrow("OpenAI 429");
   });
 });
 
@@ -492,27 +450,22 @@ describe("experiment", () => {
     f.store.run("UPDATE users SET admin=1 WHERE id=?", f.user.id);
     const arms = (await f.call("billing/experiment", "GET", undefined, f.auth)).data.arms as any[];
     const mine = arms.find((row) => row.accounts === 1)!;
-    expect(mine).toMatchObject({ payers: 1, topupMicros: 5_000_000, summaries: 1, costMicros: 6000 });
-    expect(mine.chargedMicros).toBe(6000 * mine.multiplier);
+    expect(mine).toMatchObject({ payers: 1, topupMicros: 5_000_000, summaries: 1, costMicros: 61 });
+    expect(mine.chargedMicros).toBe(61 * mine.multiplier);
   });
 });
 
 describe("c0mpute summaries", () => {
   const answer = async () => ({ text: "<think>hm</think> Short abstract.", model: "qwen", usage: { inputTokens: 100, outputTokens: 10, estimated: true } });
 
-  test("answers ahead of the fallbacks and is priced as c0mpute, not as the default model", async () => {
-    const claude = async () => { throw new Error("should not run"); };
-    const chain = fallbackSummarizer([{ name: "c0mpute", summarize: c0mputeSummarizer({ generate: answer }) }, { name: "anthropic", summarize: claude }])!;
-    const result = await chain("system", "prompt");
+  test("strips the model's thinking and is priced as c0mpute", async () => {
+    const result = await c0mputeSummarizer({ generate: answer })("system", "prompt");
     expect(result).toMatchObject({ text: "Short abstract.", model: "c0mpute", refused: false });
     expect(costMicros(result.model!, result.usage)).toBeCloseTo(100 * 0.05 + 10 * 0.11);
   });
 
-  test("hands attachments and long prompts to the fallback", async () => {
-    const generate = async () => { throw new Error("should not run"); };
-    const claude = async () => ({ text: "from claude", usage: { input_tokens: 1, output_tokens: 1 }, refused: false, model: "claude-opus-5-5" });
-    const chain = fallbackSummarizer([{ name: "c0mpute", summarize: c0mputeSummarizer({ generate }) }, { name: "anthropic", summarize: claude }])!;
-    expect((await chain("system", "x".repeat(16_001))).text).toBe("from claude");
-    expect((await chain("system", "prompt", { mime: "application/pdf", data: "AA==", name: "a.pdf" })).text).toBe("from claude");
+  test("a failure is the caller's to see: no other provider answers", async () => {
+    await expect(c0mputeSummarizer({ generate: async () => { throw new Error("no node"); } })("system", "prompt")).rejects.toThrow("no node");
+    await expect(c0mputeSummarizer({ generate: answer })("system", "x".repeat(40_001))).rejects.toThrow("40000");
   });
 });

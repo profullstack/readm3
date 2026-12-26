@@ -54,7 +54,7 @@ export function privacyMain(site: string): string {
 <ul>
 <li><strong>Resend</strong> delivers sign-in emails, so it processes your email address.</li>
 <li><strong>CoinPay</strong> (coinpayportal.com) handles Sign in with CoinPay, top-ups (any supported coin, or PayPal, on CoinPay's checkout page) and x402 reader and crawl passes. We receive the payment status and amount, not your wallet keys or PayPal details.</li>
-<li><strong>AI providers.</strong> When you ask for a summary or ask AI a question, the text you send (the document, the changed lines of a file, or the files you pick, cut to a budget) goes to c0mpute, Anthropic (Claude) or OpenAI to write the answer. PDFs and images go only to Anthropic or OpenAI.</li>
+<li><strong>AI providers.</strong> When you ask for a summary or ask AI a question, the text you send (the document, the changed lines of a file, or the files you pick, cut to a budget) goes to c0mpute, where open models write the answer. For a PDF or an office file, that is the text read out of it.</li>
 <li><strong>ElevenLabs</strong> turns a summary into audio when you press Listen; it receives the summary text.</li>
 <li><strong>CrawlProof</strong> (crawlproof.com) supplies page statistics on the site's public pages and the ad unit on its inner pages.</li>
 <li><strong>jsDelivr</strong> serves the WebMCP script on the site's public pages, which offers readm3's tools to an AI agent running in your browser.</li>

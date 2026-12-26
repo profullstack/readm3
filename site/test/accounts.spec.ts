@@ -122,8 +122,8 @@ test("Summarize: a signed-in reader gets a free AI summary of the open document,
   await expect(page.locator(".summary-dialog").getByRole("button", { name: "Listen to this summary" })).toHaveText("Listen");
   await page.locator(".summary-dialog").getByRole("button", { name: "Close summary" }).click();
 
-  // Every kind of file summarizes: a PDF goes as itself, an SVG is redrawn as PNG, a Word file as its text.
-  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
+  // Every kind of file summarizes: a PDF and a Word file go as their text; a picture cannot be read and says so.
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>endobj\n4 0 obj<</Length 41>>stream\nBT /F1 12 Tf 10 50 Td (Ship Friday) Tj ET\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
   const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>`);
   await page.locator("#files-input").setInputFiles([
     { name: "spec.pdf", mimeType: "application/pdf", buffer: pdf },
@@ -138,15 +138,18 @@ test("Summarize: a signed-in reader gets a free AI summary of the open document,
     await expect(dialog.locator(".history-account")).toContainText(`Free · ${left} of 10`);
     await dialog.getByRole("button", { name: "Close summary" }).click();
   };
-  await summarizeFile("spec.pdf", "an attached application/pdf", 8);
-  await summarizeFile("logo.svg", "an attached image/png", 7);
+  await summarizeFile("spec.pdf", "Ship Friday", 8);
+  await page.locator('#file-list button[title="logo.svg"]').click();
+  await page.locator("#summarize").click();
+  await expect(dialog.locator(".summary-body")).toContainText("Image summaries are unavailable");
+  await dialog.getByRole("button", { name: "Close summary" }).click();
   // The Word file shows a card (browsers cannot show it) with its own Summarize button.
   await page.locator('#file-list button[title="plan.docx"]').click();
   await expect(page.locator("#file-mark")).toHaveText("DOCX");
   await expect(page.locator("#media-content .media-card")).toContainText("Word document");
   await page.locator("#media-content").getByRole("button", { name: "Summarize with AI" }).click();
   await expect(dialog.locator(".summary-text")).toContainText("Budget: $4,200 & rising");
-  await expect(dialog.locator(".history-account")).toContainText("Free · 6 of 10");
+  await expect(dialog.locator(".history-account")).toContainText("Free · 7 of 10");
 });
 
 test("Ask AI turns a pasted table into an Excel file to download", async ({ page, request }) => {
