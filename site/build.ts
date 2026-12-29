@@ -21,6 +21,7 @@ import { COLUMNS as PROFILE_COLUMNS, PROFILE_ENHANCE_SCRIPT, renderProfileFields
 import { LANGUAGES } from "../src/code.ts";
 import { LEGAL_PATHS, privacyMain, termsMain } from "./legal.ts";
 import { CHECKOUT_PATH, CHECKOUT_SLOT } from "../server/checkout.ts";
+import { PRICING_PATH, PRICING_SLOT } from "../server/pricing.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -41,6 +42,7 @@ const FOOTER_OPTIONS = {
   links: [
     { label: "Docs", href: "/docs" },
     { label: "Sharing & API", href: "/sharing" },
+    { label: "Pricing", href: "/pricing" },
     { label: "Source", href: REPO },
     { label: "npm", href: NPM },
     { label: "Privacy", href: "/privacy" },
@@ -204,7 +206,7 @@ function shell(options: { title: string; description: string; path: string; main
 ${options.app ? `<meta name="robots" content="noindex">
 ${options.head ?? ""}` : `<script type="application/ld+json">${embedJson(options.jsonLd)}</script>
 <!-- WebMCP (@profullstack/webmcp): tools for the AI agent in the visitor's browser -->
-<script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-pages='{"editor":"/viewer","paste":"/paste","talk":"/talk","docs":"/docs","sharing":"/sharing"}'></script>`}
+<script type="module" data-webmcp src="https://cdn.jsdelivr.net/npm/@profullstack/webmcp@0/src/embed.js" data-mcp="/mcp" data-pages='{"editor":"/viewer","paste":"/paste","talk":"/talk","docs":"/docs","sharing":"/sharing","pricing":"/pricing"}'></script>`}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -218,6 +220,7 @@ ${options.head ?? ""}` : `<script type="application/ld+json">${embedJson(options
     <a href="/account">Account</a>
     <a href="/docs">Docs</a>
     <a href="/sharing">Sharing & API</a>
+    <a href="/pricing">Pricing</a>
     <a href="${REPO}">GitHub</a>
   </nav>
 </header>
@@ -272,15 +275,15 @@ function home(): string {
   <div class="grid">
     <div class="card"><h3>Write, preview, repeat.</h3><p>Open a file or start from scratch. Edit the Markdown, switch to a clean preview, and download the source whenever you need it.</p></div>
     <div class="card"><h3>Paste anything, no account.</h3><p>Text, code, JSON, a CSV, a PDF or an image behind a secret link that expires. Markdown renders, code is highlighted and folds, a table is a sortable grid, and only a hash of the secret is kept. <a href="/paste">readm3.com/paste</a>, or <code>readm3 paste FILE</code>.</p></div>
-    <div class="card"><h3>Talk to your files.</h3><p>Ask AI a question about the open file, the folder it is in, or your whole workspace, and keep asking. It answers from what your files say and names the file. Paste a table or point it at a CSV and ask for a spreadsheet: you get an Excel file with charts, free. Ten questions a day free with an account, then pay as you go. <a href="/talk">readm3.com/talk</a>.</p></div>
+    <div class="card"><h3>Talk to your files.</h3><p>Ask AI a question about the open file, the folder it is in, or your whole workspace, and keep asking. It answers from what your files say and names the file. Paste a table or point it at a CSV and ask for a spreadsheet: you get an Excel file with charts, free. Ten questions a day free with an account, then pay as you go (<a href="/pricing">pricing</a>). <a href="/talk">readm3.com/talk</a>.</p></div>
     <div class="card"><h3>“Can view” or “can edit.”</h3><p>Share a link with a reviewer or invite someone to make changes. You own your files and decide who gets access.</p></div>
     <div class="card"><h3>Keep the story of the document.</h3><p>Every online save creates a version. See who changed it, share a specific version, or restore an earlier draft without losing the history.</p></div>
     <div class="card"><h3>A workspace for your team.</h3><p>Organize people into organizations and teams. Share with a whole group, a few collaborators, or anyone with your link.</p></div>
     <div class="card"><h3>A plain text editor.</h3><p>Line numbers, multiple cursors, find and replace, folding, <code>Ctrl+P</code> to any file and <code>Ctrl+Shift+P</code> for every command. Open a folder from disk and <code>Ctrl+S</code> saves back to it. <a href="/viewer">Open the editor</a>.</p></div>
-    <div class="card"><h3>Files up to 5 GB, a million of them.</h3><p>A free account lifts the limits: up to 1,000,000 files (250,000 of them synced), each up to 5 GB, with 5 GB of end-to-end encrypted storage that syncs to every device. Need more? Pay as you go, $0.05 per GB a month, from a CoinPay balance.</p></div>
+    <div class="card"><h3>Files up to 5 GB, a million of them.</h3><p>A free account lifts the limits: up to 1,000,000 files (250,000 of them synced), each up to 5 GB, with 5 GB of end-to-end encrypted storage that syncs to every device. Need more? Pay as you go, $0.05 per GB a month, from a CoinPay balance. <a href="/pricing">Pricing</a>.</p></div>
     <div class="card"><h3>Excel files, read and edited.</h3><p>Open an <code>.xlsx</code> and type straight into its cells, with its sheets and charts around them. Formulas recalculate on your device; saving keeps the formatting, charts and macros as they were. Nothing is uploaded to do it.</p></div>
     <div class="card"><h3>CSV and TSV as a table.</h3><p>Open a <code>.csv</code> or <code>.tsv</code> and it reads as a grid, not a wall of commas: click a column to sort, filter rows with <code>city:london age&gt;30 !draft</code>, open a row as a sheet, see a column's min, max, mean and top values, and copy or download just the rows you kept. The same in the terminal (<code>readm3 data.csv</code>), the desktop app, and on a paste link. <a href="/viewer">Try it</a>.</p></div>
-    <div class="card"><h3>Summarize any document.</h3><p>Press Summarize in the editor for a short abstract and the key points of the open file, written by open models on c0mpute. The first 10 documents a week are free on a free account; after that, pay as you go from a CoinPay balance, usually a fraction of a cent each. <a href="/viewer">Try it</a>.</p></div>
+    <div class="card"><h3>Summarize any document.</h3><p>Press Summarize in the editor for a short abstract and the key points of the open file, written by open models on c0mpute. The first 10 documents a week are free on a free account; after that, pay as you go from a CoinPay balance, usually a fraction of a cent each (<a href="/pricing">pricing</a>). <a href="/viewer">Try it</a>.</p></div>
     <div class="card"><h3>Take the editor with you.</h3><p>Install readm3 from your browser, or get the desktop app: Linux <a href="${REPO}/releases/latest/download/readm3-linux-x86_64.AppImage">AppImage</a> or <a href="${REPO}/releases/latest/download/readm3-linux-x86_64.flatpak">Flatpak</a>, macOS for <a href="${REPO}/releases/latest/download/readm3-mac-arm64.dmg">Apple silicon</a> or <a href="${REPO}/releases/latest/download/readm3-mac-x64.dmg">Intel</a>, <a href="${REPO}/releases/latest/download/readm3-windows-x64-setup.exe">Windows</a>. Then <code>readm3 edit .</code> opens a folder from the terminal, like <code>subl .</code>. Local files work offline; shared documents stay connected.</p></div>
     <div class="card"><h3>Use the tools you already use.</h3><p>The web editor, CLI, API, and MCP work with the same documents and permissions. Your terminal and your agents can join the workflow.</p></div>
   </div>
@@ -428,6 +431,7 @@ const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>${SITE}/talk</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>${SITE}/sharing</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>
   <url><loc>${SITE}/docs</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>${SITE}${PRICING_PATH}</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>
   <url><loc>${SITE}/privacy</loc><lastmod>${today}</lastmod><changefreq>yearly</changefreq><priority>0.2</priority></url>
   <url><loc>${SITE}/terms</loc><lastmod>${today}</lastmod><changefreq>yearly</changefreq><priority>0.2</priority></url>
 </urlset>
@@ -490,6 +494,7 @@ terminal.
 - Tables: CSV and TSV (also .tab, .psv) open as a sortable, filterable grid in the terminal reader (hqtui data grid), ${SITE}/viewer, the desktop app and paste links; \`readm3 --print data.csv\` prints an aligned table. Filter language: free text, col:text, col=v, col!=v, col>n, col<=n, !negate, #3 for the third column
 - Document codes: every share link has a six-digit code that lasts as long as the link (optional expiry); ${SITE}/c/<code> or GET /api/v1/codes/<code> opens it read-only, no account (for voice: "open document 437301")
 - Ask AI: ${SITE}/talk, or Ask AI in ${SITE}/viewer: questions about a file, a folder or the workspace; POST /api/v1/ask { question, files: [{ path, text }], history? } signed in; asked for a spreadsheet or charts it returns file { name, mime, data (base64 .xlsx) } made from the table in the question or files, free (otherwise 10 free questions a day, then pay as you go)
+- Pricing: ${SITE}${PRICING_PATH} (what is free, and the current price of everything sold: top-ups, storage over the free allowance, AI summaries and answers, passes for agents and crawlers)
 - Paste: ${SITE}/paste (anonymous pastes of any text, PDF or image behind an expiring secret link; CLI, curl, API and MCP examples)
 - Site: ${SITE}
 - Source: ${REPO}
@@ -637,6 +642,15 @@ write("checkout/index.html", shell({
   main: CHECKOUT_SLOT,
   app: true,
   head: `<link rel="stylesheet" href="${checkoutCss}">\n<script type="module" src="${checkoutScript}"></script>`,
+}));
+// readm3.com/pricing (server/pricing.ts): the site page around the price list. The server
+// fills PRICING_SLOT per request from what charges each price, so no number is baked in here.
+write("pricing/index.html", shell({
+  title: "Pricing | readm3",
+  description: "What readm3 costs: what is free, the top-up packs, storage over the free allowance, AI summaries and answers, and passes for agents and crawlers.",
+  path: PRICING_PATH,
+  main: PRICING_SLOT,
+  jsonLd: { "@context": "https://schema.org", "@type": "WebPage", name: "Pricing", url: `${SITE}${PRICING_PATH}` },
 }));
 const sharedCss = asset("styles.css", css);
 const adminCss = asset("admin.css", readFileSync(join(here, "assets/admin.css"), "utf8"));

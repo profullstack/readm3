@@ -12,10 +12,16 @@
  */
 import { createGateway } from "@profullstack/x402-gateway";
 import { coinpayFetch } from "./coinpay-ua.ts";
+import { passOffer, type PassOffer } from "./crawl-gate.ts";
 
 export const READ_PATHS = ["/api/v1/read", "/mcp"];
 
-export type ReadGate = { handle: (request: Request) => Promise<Response | null> };
+export type ReadGate = {
+  handle: (request: Request) => Promise<Response | null>;
+  /** The reader pass, or null while it cannot be paid for; and the free allowance before it. */
+  pass?: PassOffer | null;
+  free?: { requests: number; windowSeconds: number };
+};
 
 const number = (value: string | undefined, fallback: number) => {
   const n = Number(value);
@@ -65,6 +71,8 @@ export function createReadGate(
     },
   });
   return {
+    pass: passOffer(gateway),
+    free: { requests, windowSeconds },
     async handle(request: Request) {
       const path = new URL(request.url).pathname;
       // The sales page and its checkout belong to this gate as well.

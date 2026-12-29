@@ -233,6 +233,10 @@ main { max-width: var(--measure); margin: 0 auto; padding: 0 1.5rem 4rem; }
 .card h3 { margin: 0 0 0.5rem; font-size: 1rem; font-weight: 600; }
 .card p { margin: 0; color: var(--page-dim); font-size: 0.94rem; }
 .card code { color: var(--page-fg); }
+/* readm3.com/pricing: the amount in a card, and the button under it. */
+.card .price { font-size: 1.7rem; font-weight: 650; letter-spacing: -0.02em; color: var(--page-fg); }
+.price-list .card p + p { margin-top: 0.5rem; }
+.card .card-action { margin-top: 1.1rem; }
 
 /* ---------------------------------------------------------------- chips -- */
 
