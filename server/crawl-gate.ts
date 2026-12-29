@@ -7,10 +7,16 @@
  * and a payee (separate from the top-up COINPAY_API_KEY), so a local or
  * self-hosted server never sells.
  */
-import { createGateway } from "@profullstack/x402-gateway";
+import { createGateway, type Gateway } from "@profullstack/x402-gateway";
 import { coinpayFetch } from "./coinpay-ua.ts";
 
-export type CrawlGate = { handle: (request: Request) => Promise<Response | null> };
+/** What a gate sells and where, read off the gateway that sells it (server/pricing.ts prints it). */
+export type PassOffer = { path: string; priceCents: number; passMinutes: number };
+/** Null while the gateway cannot take a payment, so nothing is advertised that cannot be bought. */
+export const passOffer = (gateway: Pick<Gateway, "enabled" | "options">): PassOffer | null =>
+  gateway.enabled ? { path: gateway.options.path, priceCents: gateway.options.priceCents, passMinutes: gateway.options.passMinutes } : null;
+
+export type CrawlGate = { handle: (request: Request) => Promise<Response | null>; pass?: PassOffer | null };
 
 export function createCrawlGate(
   env: Record<string, string | undefined> = process.env,
@@ -20,7 +26,7 @@ export function createCrawlGate(
   const apiKey = env.COINPAY_X402_KEY ?? "";
   const payTo = env.CRAWL_PAY_TO ?? "";
   if (!apiKey || !payTo) return null;
-  return createGateway({
+  const gateway = createGateway({
     siteUrl: (env.READM3_URL || "https://readm3.com").replace(/\/+$/, ""),
     siteName: "readm3",
     coinpay: { apiKey },
@@ -38,4 +44,5 @@ export function createCrawlGate(
       return Boolean(session && verifyToken(session) === true);
     },
   });
+  return Object.assign(gateway, { pass: passOffer(gateway) });
 }

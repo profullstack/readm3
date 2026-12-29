@@ -485,7 +485,9 @@ change plus the specific edits. They are pay as you go from a prepaid balance (t
 $5, $10 or $25 at [readm3.com/checkout](https://readm3.com/checkout) through CoinPay, in USDC, USDT, BTC, ETH, SOL or POL; the balance never
 expires). Only the changed lines are sent, never the whole file. Each summary is charged
 at a multiple of what the model call cost; the multiple is a two-arm price experiment
-(2x or 4x), assigned once per account. A refused or failed call is not charged.
+(2x or 4x), assigned once per account. A refused or failed call is not charged. What is
+free and the current price of everything sold are at
+[readm3.com/pricing](https://readm3.com/pricing).
 
 **Excel workbooks** (`.xlsx`, `.xlsm`) open on the web and in the desktop app as sheets, each a grid of
 cells to type in, with the workbook's charts under them. Click a cell and type; the arrows, Tab and

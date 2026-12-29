@@ -16,7 +16,8 @@ import { HttpError, Store } from "../server/store.ts";
 import { PASTE_FILE_MAX_BYTES } from "../server/pastes.ts";
 import { createApi } from "../server/api.ts";
 import { CHECKOUT_PATH, createCheckoutPage } from "../server/checkout.ts";
-import { Billing, c0mputeSummarizer, DEFAULT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_VOICE, elevenlabsSpeaker, FREE_DOCUMENTS_PER_WEEK, FREE_QUESTIONS_PER_DAY, TTS_DAILY_CHARS, TTS_MICROS_PER_CHAR, type Speak, type Summarize } from "../server/billing.ts";
+import { PRICING_PATH, createPricingPage } from "../server/pricing.ts";
+import { ARMS, Billing, c0mputeSummarizer, DEFAULT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_VOICE, elevenlabsSpeaker, FREE_DOCUMENTS_PER_WEEK, FREE_QUESTIONS_PER_DAY, TTS_DAILY_CHARS, TTS_MICROS_PER_CHAR, type Speak, type Summarize } from "../server/billing.ts";
 import { Payments, paymentOptions, type PaymentOptions } from "../server/payments.ts";
 import { CoinPay } from "../server/coinpay.ts";
 import { applyPass } from "../server/pass.ts";
@@ -230,6 +231,19 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
   const crawlGate = options.crawlGate !== undefined ? options.crawlGate : createCrawlGate(process.env, verifySession);
   // The document reader's meter: a free allowance, then an x402 pass (server/read-gate.ts).
   const readGate = options.readGate !== undefined ? options.readGate : createReadGate(process.env, verifySession);
+  // readm3.com/pricing: what is free and what is sold, read from the objects that charge
+  // for it (server/pricing.ts), inside the site page built for it (site/build.ts).
+  const pricingPage = createPricingPage({
+    payments, billing, blobs, ai: !!summarize, listen: !!speak, multiples: Object.values(ARMS),
+    reader: readGate ? { free: readGate.free ?? null, pass: readGate.pass ?? null } : null,
+    crawl: crawlGate?.pass ?? null,
+  }, {
+    shell: async () => {
+      const frame = join(dist, "pricing", "index.html");
+      const { body } = await pageBody(frame, true);
+      return typeof body === "string" ? body : Bun.file(frame).text();
+    },
+  });
   return Bun.serve({
     port: listenPort,
     hostname: options.hostname ?? "0.0.0.0",
@@ -315,6 +329,11 @@ export function serveSite(options: { accounts?: Accounts; coinpay?: ConstructorP
       if (/^\/checkout(?:\.html|\/index(?:\.html)?)$/.test(url.pathname)) return Response.redirect(`${url.origin}${CHECKOUT_PATH}${url.search}`, 308);
       const checkoutResponse = await checkoutPage(request);
       if (checkoutResponse) return checkoutResponse;
+
+      // Pricing. The built page is only the frame here too, so its other spellings settle on /pricing.
+      if (/^\/pricing(?:\.html|\/index(?:\.html)?)$/.test(url.pathname)) return Response.redirect(`${url.origin}${PRICING_PATH}${url.search}`, 308);
+      const pricingResponse = await pricingPage(request);
+      if (pricingResponse) return pricingResponse;
 
       // /p/<token>/raw is the paste's text, the address a curl or a "Raw" link wants.
       const rawPaste = url.pathname.match(/^\/p\/([A-Za-z0-9_-]{43})\/raw$/);
