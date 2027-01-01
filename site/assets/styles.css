@@ -237,6 +237,15 @@ main { max-width: var(--measure); margin: 0 auto; padding: 0 1.5rem 4rem; }
 .card .price { font-size: 1.7rem; font-weight: 650; letter-spacing: -0.02em; color: var(--page-fg); }
 .price-list .card p + p { margin-top: 0.5rem; }
 .card .card-action { margin-top: 1.1rem; }
+/* Storage comparison (site/compare.ts): home page and /pricing. */
+.compare .table-wrap { overflow-x: auto; border: 1px solid var(--page-line); border-radius: 10px; margin-bottom: 1.25rem; }
+.compare-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; background: var(--page-panel); }
+.compare-table caption { caption-side: top; text-align: left; padding: 0.8rem 1rem; color: var(--page-dim); font-size: 0.85rem; }
+.compare-table th, .compare-table td { padding: 0.7rem 1rem; border-top: 1px solid var(--page-line); text-align: left; vertical-align: top; color: var(--page-dim); }
+.compare-table thead th { color: var(--page-fg); font-weight: 600; white-space: nowrap; }
+.compare-table tbody th { color: var(--page-fg); font-weight: 600; white-space: nowrap; }
+.compare-table tbody tr:first-child th, .compare-table tbody tr:first-child td { color: var(--page-fg); }
+.compare-table td:nth-child(4) { min-width: 16rem; }
 
 /* ---------------------------------------------------------------- chips -- */
 

@@ -252,7 +252,7 @@ describe("/pricing on the site", () => {
   test("is built as a page in the site shell, with the price list left to the server", () => {
     expect(build).toContain('write("pricing/index.html", shell({');
     expect(build).toContain("path: PRICING_PATH,");
-    expect(build).toContain("main: PRICING_SLOT,");
+    expect(build).toContain("main: `${PRICING_SLOT}\\n${storageComparison()}`,");
     expect(PRICING_PATH).toBe("/pricing");
     // Indexed like the other public pages: not an `app` page.
     expect(build.slice(build.indexOf('write("pricing/index.html"'), build.indexOf("const sharedCss"))).not.toContain("app: true");
