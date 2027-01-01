@@ -22,6 +22,7 @@ import { LANGUAGES } from "../src/code.ts";
 import { LEGAL_PATHS, privacyMain, termsMain } from "./legal.ts";
 import { CHECKOUT_PATH, CHECKOUT_SLOT } from "../server/checkout.ts";
 import { PRICING_PATH, PRICING_SLOT } from "../server/pricing.ts";
+import { storageComparison } from "./compare.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -359,7 +360,7 @@ function home(): string {
     description:
       "Write and edit Markdown, share view or edit links, and keep every version. Work with your team in the browser, CLI, API, and MCP.",
     path: "/",
-    main: [hero, demoSection, grid, printSection, librarySection, readmeSection].join("\n"),
+    main: [hero, storageComparison(), demoSection, grid, printSection, librarySection, readmeSection].join("\n"),
     jsonLd: {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
@@ -649,7 +650,7 @@ write("pricing/index.html", shell({
   title: "Pricing | readm3",
   description: "What readm3 costs: what is free, the top-up packs, storage over the free allowance, AI summaries and answers, and passes for agents and crawlers.",
   path: PRICING_PATH,
-  main: PRICING_SLOT,
+  main: `${PRICING_SLOT}\n${storageComparison()}`,
   jsonLd: { "@context": "https://schema.org", "@type": "WebPage", name: "Pricing", url: `${SITE}${PRICING_PATH}` },
 }));
 const sharedCss = asset("styles.css", css);
